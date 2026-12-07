@@ -50,7 +50,7 @@ TArray<FWaitingRoomPlayer> UWaitingRoomLibrary::GetWaitingRoomPlayers(const UObj
 		return Left.GetPlayerId() < Right.GetPlayerId();
 	});
 
-	const TCHAR* Labels[] = {TEXT("Red"), TEXT("Blue"), TEXT("Gold"), TEXT("Green")};
+	const TCHAR* Labels[] = {TEXT("RED"), TEXT("BLUE"), TEXT("YELLOW"), TEXT("GREEN")};
 	const FLinearColor Colors[] = {
 		FLinearColor(1.0f, 0.28f, 0.25f),
 		FLinearColor(0.33f, 0.66f, 1.0f),
@@ -59,13 +59,16 @@ TArray<FWaitingRoomPlayer> UWaitingRoomLibrary::GetWaitingRoomPlayers(const UObj
 	};
 	for (const APlayerState* Player : Sorted)
 	{
-		const int32 Slot = Players.Num() % UE_ARRAY_COUNT(Labels);
+		const int32 PaletteSize = UE_ARRAY_COUNT(Labels);
+		const int32 Slot = Players.Num() % PaletteSize;
+		const int32 ColorOccurrence = Players.Num() / PaletteSize + 1;
 		FWaitingRoomPlayer& Row = Players.AddDefaulted_GetRef();
-		Row.Name = Player->GetPlayerName();
-		Row.ColorLabel = Labels[Slot];
+		Row.MarkerSuffix = ColorOccurrence > 1 ? FString::FromInt(ColorOccurrence) : FString();
+		Row.ColorLabel = FString(Labels[Slot]) + Row.MarkerSuffix;
 		Row.Color = Colors[Slot];
 		Row.Pawn = Player->GetPawn();
 	}
 	return Players;
 }
+
 

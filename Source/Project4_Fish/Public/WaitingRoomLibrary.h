@@ -13,7 +13,7 @@ struct FWaitingRoomPlayer
 	GENERATED_BODY()
 
 	UPROPERTY(BlueprintReadOnly)
-	FString Name;
+	FString MarkerSuffix;
 
 	UPROPERTY(BlueprintReadOnly)
 	FString ColorLabel;
@@ -40,3 +40,4 @@ public:
 	UFUNCTION(BlueprintPure, Category="Matchmaking", meta=(WorldContext="WorldContextObject"))
 	static TArray<FWaitingRoomPlayer> GetWaitingRoomPlayers(const UObject* WorldContextObject);
 };
+
