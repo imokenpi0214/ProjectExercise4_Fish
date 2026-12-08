@@ -175,6 +175,11 @@ public:
     UFUNCTION(BlueprintCallable, BlueprintPure, Category="AI|GoToHook")
     bool IsWaitingForHook() const;
 
+    UFUNCTION(BlueprintCallable, Category="AI|Ability")
+    void SetSpecialMovementActive(bool bActive);
+
+    UFUNCTION(BlueprintCallable, BlueprintPure, Category="AI|Ability")
+    bool IsSpecialMovementActive() const;
 
 public:
 
@@ -773,6 +778,7 @@ private:
 
     bool bHasSteeringTargetLocation = false;
 
+    bool bSpecialMovementActive = false;
 
     // =========================================================
     // Stuck Detection内部状態

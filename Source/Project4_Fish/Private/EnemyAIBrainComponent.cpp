@@ -101,6 +101,12 @@ void UEnemyAIBrainComponent::TickComponent(
             : nullptr;
     }
 
+    if (bSpecialMovementActive)
+    {
+        DrawVisionConeDebug();
+        return;
+    }
+
     // =========================================================
     // 既存ダッシュ中
     // =========================================================
@@ -4594,4 +4600,31 @@ void UEnemyAIBrainComponent::DrawVisionConeDebug() const
         PreviousPoint =
             CurrentPoint;
     }
+}
+
+void UEnemyAIBrainComponent::SetSpecialMovementActive(bool bActive)
+{
+    if (!GetOwner() || !GetOwner()->HasAuthority())
+    {
+        return;
+    }
+
+    bSpecialMovementActive = bActive;
+
+    if (bActive)
+    {
+        bHasSteeringTargetLocation = false;
+
+        if (OwnerAIController)
+        {
+            OwnerAIController->StopMovement();
+        }
+
+        ResetStuckDetection();
+    }
+}
+
+bool UEnemyAIBrainComponent::IsSpecialMovementActive() const
+{
+    return bSpecialMovementActive;
 }
