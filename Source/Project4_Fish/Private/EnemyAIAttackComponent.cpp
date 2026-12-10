@@ -1,6 +1,8 @@
 #include "EnemyAIAttackComponent.h"
 
 #include "AIController.h"
+#include "AITunaDashInterface.h"
+#include "DashWallBounceComponent.h"
 #include "EnemyAIBrainComponent.h"
 #include "Components/PrimitiveComponent.h"
 #include "GameFramework/Character.h"
@@ -86,12 +88,27 @@ bool UEnemyAIAttackComponent::StartDashAttack(
      */
 
 
-    if (bIsAttacking)
+    if (bIsAttacking || bIsTunaDashActive || IsWallStunned() || !GetWorld())
     {
         return false;
     }
 
+    const auto* Brain = OwnerActor->FindComponentByClass<UEnemyAIBrainComponent>();
+    if (Brain && Brain->IsDashBlockedForRecovery())
+    {
+        return false;
+    }
 
+    const bool bTuna = OwnerActor->Implements<UAITunaDashInterface>()
+        && IAITunaDashInterface::Execute_IsAITuna(OwnerActor);
+    if (bTuna && ((TargetActor && !IsValid(TargetActor))
+        || !IAITunaDashInterface::Execute_CanStartAITunaDash(OwnerActor)))
+    {
+        return false;
+    }
+
+    bChargingTunaDash = bTuna;
+    bTunaChargeHasTarget = bTuna && TargetActor != nullptr;
     CurrentTargetActor = TargetActor;
 
 
@@ -142,22 +159,22 @@ bool UEnemyAIAttackComponent::StartDashAttack(
 
 void UEnemyAIAttackComponent::CancelDashAttack()
 {
-    if (GetWorld())
+    if (bIsTunaDashActive)
     {
-        GetWorld()->GetTimerManager().ClearTimer(ChargeTimerHandle);
-        GetWorld()->GetTimerManager().ClearTimer(DashTimerHandle);
+        AActor* Owner = GetOwner();
+        if (Owner && Owner->HasAuthority())
+        {
+            NotifyTunaDashEnded();
+            IAITunaDashInterface::Execute_StopAITunaDash(Owner);
+        }
+        return;
     }
 
-    SetAttackCollisionEnabled(false);
-
-    bIsAttacking = false;
-    bIsCharging = false;
-    bIsDashing = false;
-
-    CurrentTargetActor = nullptr;
-
-    CurrentDashSpeed = 0.0f;
-    CurrentDamageAmount = 0.0f;
+    ClearDashAttackState();
+    if (IsWallStunned())
+    {
+        return;
+    }
 
     SetOwnerMaxWalkSpeed(NormalMoveSpeed);
 
@@ -184,6 +201,46 @@ void UEnemyAIAttackComponent::CancelDashAttack()
     }
 }
 
+void UEnemyAIAttackComponent::StopDashForRecovery()
+{
+    const AActor* Owner = GetOwner();
+    if (!Owner || !Owner->HasAuthority())
+    {
+        return;
+    }
+
+    if (bIsAttacking || bIsTunaDashActive)
+    {
+        CancelDashAttack();
+    }
+    else
+    {
+        SetAttackCollisionEnabled(false);
+    }
+}
+
+void UEnemyAIAttackComponent::ClearDashAttackState()
+{
+    if (GetWorld())
+    {
+        GetWorld()->GetTimerManager().ClearTimer(ChargeTimerHandle);
+        GetWorld()->GetTimerManager().ClearTimer(DashTimerHandle);
+    }
+
+    SetAttackCollisionEnabled(false);
+
+    bIsAttacking = false;
+    bIsCharging = false;
+    bIsDashing = false;
+
+    CurrentTargetActor = nullptr;
+
+    CurrentDashSpeed = 0.0f;
+    CurrentDamageAmount = 0.0f;
+    bChargingTunaDash = false;
+    bTunaChargeHasTarget = false;
+}
+
 
 bool UEnemyAIAttackComponent::IsAttacking() const
 {
@@ -203,6 +260,29 @@ bool UEnemyAIAttackComponent::IsDashing() const
 }
 
 
+bool UEnemyAIAttackComponent::IsTunaDashActive() const
+{
+    return bIsTunaDashActive;
+}
+
+void UEnemyAIAttackComponent::NotifyTunaDashEnded()
+{
+    AActor* Owner = GetOwner();
+    if (Owner && Owner->HasAuthority() && bIsTunaDashActive)
+    {
+        bIsTunaDashActive = false;
+        ClearDashAttackState();
+    }
+}
+
+bool UEnemyAIAttackComponent::IsWallStunned() const
+{
+    const AActor* Owner = GetOwner();
+    const auto* WallBounce =
+        Owner ? Owner->FindComponentByClass<UDashWallBounceComponent>() : nullptr;
+    return WallBounce && WallBounce->IsWallStunned();
+}
+
 float UEnemyAIAttackComponent::GetCurrentDamageAmount() const
 {
     return CurrentDamageAmount;
@@ -213,8 +293,38 @@ float UEnemyAIAttackComponent::GetCurrentDamageAmount() const
 // 内部処理
 // =========================================================
 
+void UEnemyAIAttackComponent::ReleaseTunaDash()
+{
+    AActor* Owner = GetOwner();
+
+    // The charge is tracked in C++ only. The Blueprint check can reuse CanStartTunaDash.
+    if ((bTunaChargeHasTarget && !IsValid(CurrentTargetActor))
+        || !IAITunaDashInterface::Execute_CanStartAITunaDash(Owner))
+    {
+        ClearDashAttackState();
+        return;
+    }
+
+    ClearDashAttackState();
+    bIsTunaDashActive = true;
+    const bool bStarted = IAITunaDashInterface::Execute_TryStartAITunaDash(Owner);
+    if (bIsTunaDashActive && (!bStarted || IsWallStunned()))
+    {
+        CancelDashAttack();
+        return;
+    }
+
+    // Movement-only until the Tuna hit handling is connected.
+    SetAttackCollisionEnabled(false);
+}
+
 void UEnemyAIAttackComponent::ReleaseDashAttack()
 {
+    if (!bIsCharging)
+    {
+        return;
+    }
+
     AActor* OwnerActor = GetOwner();
 
     if (!OwnerActor || !OwnerActor->HasAuthority())
@@ -258,6 +368,26 @@ void UEnemyAIAttackComponent::ReleaseDashAttack()
      * =========================================================
      */
 
+
+    const auto* Brain = OwnerActor->FindComponentByClass<UEnemyAIBrainComponent>();
+    if (IsWallStunned() || (Brain && Brain->IsDashBlockedForRecovery()))
+    {
+        ClearDashAttackState();
+        return;
+    }
+
+    const bool bTuna = OwnerActor->Implements<UAITunaDashInterface>()
+        && IAITunaDashInterface::Execute_IsAITuna(OwnerActor);
+    if (bTuna != bChargingTunaDash)
+    {
+        ClearDashAttackState();
+        return;
+    }
+    if (bTuna)
+    {
+        ReleaseTunaDash();
+        return;
+    }
 
     bIsCharging = false;
     bIsDashing = true;

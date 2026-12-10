@@ -100,6 +100,7 @@ public:
 protected:
 
     virtual void BeginPlay() override;
+    virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 
 
 public:
@@ -181,21 +182,34 @@ public:
     UFUNCTION(BlueprintCallable, BlueprintPure, Category="AI|Ability")
     bool IsSpecialMovementActive() const;
 
+    UFUNCTION(BlueprintPure, Category="AI|Stuck")
+    bool IsDashBlockedForRecovery() const;
+
+    UFUNCTION(BlueprintPure, Category="AI|Stuck")
+    bool IsForcedRecoveryActive() const;
+
+    UFUNCTION(BlueprintPure, Category="AI|Stuck", meta=(ToolTip="移動復帰の停止フラグを返します。魚種変更などで一時停止する前の値を保存し、処理完了後に復元できます。"))
+    bool IsMovementRecoverySuspended() const;
+
+    // Set while dying, caught, or otherwise unable to perform AI movement.
+    UFUNCTION(BlueprintCallable, Category="AI|Stuck")
+    void SetMovementRecoverySuspended(bool bSuspended);
+
 public:
 
     // =========================================================
     // 基本AI設定
     // =========================================================
 
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI", meta=(ToolTip="現在のAIモードです。実行中の遷移にはSetAIModeを使用します。"))
     EEnemyAIMode CurrentMode = EEnemyAIMode::Wander;
 
 
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI", meta=(ToolTip="AIの強さ区分です。攻撃時の魚種変更確率の選択に使います。"))
     EEnemyAILevel AILevel = EEnemyAILevel::Weak;
 
 
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Cell")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Cell", meta=(ToolTip="AIの距離換算に使う1セルの長さ（cm）。大きいほど同じセル数でも実距離が広がります。"))
     float CellSize = 300.0f;
 
 
@@ -203,19 +217,19 @@ public:
     // AttackLock
     // =========================================================
 
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Protection")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Protection", meta=(ToolTip="BeginPlay時の攻撃ロック時間（秒）。大きいほど開始直後の保護が長くなります。"))
     float InitialAttackLockDuration = 5.0f;
 
 
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Protection")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Protection", meta=(ToolTip="Blueprintなどから渡す攻撃ロックの基準時間（秒）。大きいほど解除まで長くなります。"))
     float DefaultAttackLockDuration = 5.0f;
 
 
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Protection")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Protection", meta=(ToolTip="攻撃ロック中のWanderからの敵検知を抑制します。"))
     bool bDisableWanderDetectDuringAttackLock = true;
 
 
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Protection")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Protection", meta=(ToolTip="攻撃ロック中の被弾による攻撃反応を抑制します。"))
     bool bDisableAttackReactionDuringAttackLock = true;
 
 
@@ -223,11 +237,11 @@ public:
     // SafeZone
     // =========================================================
 
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|SafeZone")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|SafeZone", meta=(ToolTip="安全地帯内の対象を識別するActorタグ名です。"))
     FName SafeZoneActorTagName = "InSafeZone";
 
 
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|SafeZone")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|SafeZone", meta=(ToolTip="指定の安全地帯タグを持つ魚を攻撃候補から除外します。"))
     bool bIgnoreActorsInSafeZone = true;
 
 
@@ -235,15 +249,15 @@ public:
     // Wander
     // =========================================================
 
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Wander")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Wander", meta=(ToolTip="徘徊位置を探す半径（cm）。大きいほど遠い候補を探します。"))
     float WanderRadius = 1500.0f;
 
 
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Wander")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Wander", meta=(ToolTip="徘徊中に待機を選んだ際の待ち時間の下限（秒）。値を大きくするとその端の待ち時間が長くなります。上下限を組み合わせて抽選します。"))
     float WanderWaitMin = 1.0f;
 
 
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Wander")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Wander", meta=(ToolTip="徘徊中に待機を選んだ際の待ち時間の上限（秒）。値を大きくするとその端の待ち時間が長くなります。上下限を組み合わせて抽選します。"))
     float WanderWaitMax = 3.0f;
 
 
@@ -253,7 +267,7 @@ public:
      * VisionDistanceを使用する場合でも残しておく。
      * 他の処理から参照している可能性があるため削除しない。
      */
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Wander")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Wander", meta=(ToolTip="徘徊中の検知距離用の設定（セル）。現行C++にはこの変数の参照がありません。"))
     float WanderEnemyDetectCells = 3.0f;
 
 
@@ -269,7 +283,7 @@ public:
      * 左30度 + 右30度
      * = 合計60度の視界。
      */
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Vision")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Vision", meta=(ToolTip="視野の正面から片側への角度（度）。大きいほど側方を検知します。"))
     float VisionHalfAngle = 30.0f;
 
 
@@ -278,7 +292,7 @@ public:
      *
      * Unreal Unit。
      */
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Vision")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Vision", meta=(ToolTip="視野の最大距離（cm）。大きいほど遠方が対象になります。"))
     float VisionDistance = 1500.0f;
 
 
@@ -289,7 +303,7 @@ public:
      * Traceが引っかかる可能性があるため、
      * 少し上から視線を飛ばす。
      */
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Vision")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Vision", meta=(ToolTip="視線トレースの高さ補正（cm）。大きいほど高い位置を通ります。"))
     float VisionTraceHeight = 50.0f;
 
 
@@ -297,7 +311,7 @@ public:
     // Move
     // =========================================================
 
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Move")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Move", meta=(ToolTip="MoveToの到着許容半径（cm）。大きいほど手前で到着扱いになります。"))
     float AcceptanceRadius = 100.0f;
 
 
@@ -305,27 +319,27 @@ public:
     // Steering
     // =========================================================
 
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Steering")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Steering", meta=(ToolTip="有効時は向きを補間して前進入力で移動し、無効時はMoveToを優先します。"))
     bool bUseForwardOnlyMovement = true;
 
 
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Steering")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Steering", meta=(ToolTip="Yaw補間の速さ。正の範囲では大きいほど素早く向き直り、0では補間なしで目標方向になります。"))
     float TurnInterpSpeed = 5.0f;
 
 
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Steering")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Steering", meta=(ToolTip="通常の前進入力倍率。大きいほど強く入力し、実速度は移動コンポーネントの制限を受けます。"))
     float ForwardMoveInputScale = 1.0f;
 
 
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Steering")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Steering", meta=(ToolTip="旋回角が閾値に達したとき前進入力を減らします。"))
     bool bSlowDownWhenTurning = true;
 
 
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Steering")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Steering", meta=(ToolTip="旋回減速を適用する角度差（度）。大きいほど減速する場面が減ります。"))
     float SlowDownTurnAngle = 120.0f;
 
 
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Steering")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Steering", meta=(ToolTip="大きく旋回するときの前進入力倍率。小さいほど旋回中の前進を抑えます。"))
     float MinTurnMoveScale = 0.5f;
 
 
@@ -333,63 +347,111 @@ public:
     // Stuck Detection
     // =========================================================
 
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Stuck")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Stuck", meta=(ToolTip="移動意図と位置変化に基づくスタック検知を有効にします。"))
     bool bUseStuckDetection = true;
 
 
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Stuck")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Stuck", meta=(ToolTip="スタック計測を更新する水平移動距離（cm）。大きいほど小さな移動では計測を更新しません。"))
     float StuckMoveThreshold = 80.0f;
 
 
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Stuck")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Stuck", meta=(ToolTip="進捗不足を許容する時間（秒）。大きいほど復帰開始が遅くなります。"))
     float StuckTimeThreshold = 2.0f;
 
 
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Stuck")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Stuck", meta=(ToolTip="NavMesh上で試す脱出候補の基準距離（cm）。遠い候補が塞がっていれば半分の距離も試します。"))
     float StuckEscapeDistance = 1200.0f;
 
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Stuck", meta=(ClampMin="100", ClampMax="180", ToolTip="進行方向に対する左右の脱出候補角度（度）。大きいほど真後ろ寄りになります。"))
+    float StuckEscapeAngle = 135.0f;
 
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Stuck")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Stuck|Debug", meta=(ToolTip="検知、脱出開始、終了、停止状態の変更をログ出力し、選んだ脱出目標を描画します。"))
+    bool bDebugStuckRecovery = false;
+
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Stuck", meta=(ToolTip="復帰終了後に新規ダッシュを禁止する時間（秒）。大きいほど再発動が遅れます。"))
     float StuckAttackLockDuration = 1.5f;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Stuck", meta=(ClampMin="0.1", ToolTip="一つの脱出目標への試行上限（秒）。大きいほど長く試します。"))
+    float StuckRecoveryDuration = 2.0f;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Stuck", meta=(ToolTip="FishObstacleだけを一時的に無視するNPCの救済を有効にします。安全な復帰先が見つかった場合に開始します。"))
+    bool bUseForcedRecovery = true;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Stuck", meta=(ClampMin="1", ToolTip="強制脱出に進むまでの通常脱出の失敗回数。大きいほど通常脱出を多く試します。短時間での再スタックも失敗に数えます。"))
+    int32 ForcedRecoveryFailureThreshold = 2;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Stuck", meta=(ClampMin="0.1", ClampMax="3.0", ToolTip="強制脱出で移動入力を与える上限（秒、最大3秒）。大きいほど通常速度で長く脱出を試します。"))
+    float ForcedRecoveryDuration = 3.0f;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Stuck", meta=(ClampMin="0", ToolTip="通常脱出後に同じ場所で再スタックした場合に失敗として数える時間（秒）。大きいほど再スタックを長く監視します。"))
+    float StuckRepeatWindow = 6.0f;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Stuck", meta=(ClampMin="0", ToolTip="移動すべきNPCが水平にほとんど進まない場合に緊急復帰を試すまでの時間（秒）。長いほど通常復帰に時間を与えます。0で無効です。"))
+    float StuckWatchdogSeconds = 10.0f;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Stuck", meta=(ClampMin="1", ToolTip="脱出成功に必要な開始地点からの水平移動距離（cm）。大きいほど成功条件が厳しくなります。"))
+    float StuckRecoveryMoveDistance = 160.0f;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Stuck", meta=(ClampMin="0.1", ClampMax="1.0", ToolTip="脱出方向への移動入力倍率（0.1～1）。大きいほど強く入力します。"))
+    float StuckRecoveryInputScale = 1.0f;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Obstacle Avoidance", meta=(ToolTip="通常遊泳中のカプセルSweepによる方向選択を有効にします。"))
+    bool bUseObstacleAvoidance = true;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Obstacle Avoidance", meta=(ClampMin="0.03", ToolTip="通常回避の探索間隔（秒）。短いほど反応が速く、Sweep回数が増えます。"))
+    float ObstacleProbeInterval = 0.15f;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Obstacle Avoidance", meta=(ClampMin="1", ToolTip="通常回避の基本探索距離（cm）。大きいほど早く障害物を検知し、速度と目標距離で補正されます。"))
+    float ObstacleProbeDistance = 350.0f;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Obstacle Avoidance", meta=(ClampMin="0", ToolTip="Sweep用カプセルの半径に加える余裕（cm）。大きいほど狭い隙間を避けます。"))
+    float ObstacleClearance = 2.0f;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Obstacle Avoidance", meta=(ClampMin="5", ClampMax="85", ToolTip="通常回避の候補を振る基本角度（度）。大きいほど横寄りの方向を試します。"))
+    float ObstacleAvoidanceAngle = 40.0f;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Obstacle Avoidance", meta=(ClampMin="0", ToolTip="通行可能な通常回避方向を優先する時間（秒）。大きいほど方向の切り替えが減ります。"))
+    float ObstacleDirectionHoldTime = 0.35f;
 
 
     // =========================================================
     // Aルール
     // =========================================================
 
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|ARule")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|ARule", meta=(ToolTip="Aルールの周辺探索半径用の設定（cm）。現行C++にはこの変数の参照がありません。"))
     float ARuleSearchRadius = 1000.0f;
 
 
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|ARule")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|ARule", meta=(ToolTip="魚との間隔を評価する下限（セル）。CellSizeでcmに換算します。"))
     float MinSeparationCells = 2.0f;
 
 
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|ARule")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|ARule", meta=(ToolTip="魚との間隔の上限用の設定（セル）。現行C++にはこの変数の参照がありません。"))
     float MaxSeparationCells = 7.0f;
 
 
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|ARule")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|ARule", meta=(ToolTip="Aルールで目的地方向に掛ける重み。大きいほど目的地へ向かいやすくなります。"))
     float GoalWeight = 1.0f;
 
 
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|ARule")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|ARule", meta=(ToolTip="Aルールで魚との距離を取る方向に掛ける重み。大きいほど分離を優先します。"))
     float AvoidWeight = 1.5f;
 
 
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|ARule")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|ARule", meta=(ToolTip="Aルールでランダム方向に掛ける重み。大きいほど進路のばらつきが増えます。"))
     float RandomWeight = 0.4f;
 
 
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|ARule")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|ARule", meta=(ToolTip="Aルールで作る中間目標までの距離（cm）。大きいほど一度に遠くを目指します。"))
     float ARuleStepDistance = 800.0f;
 
 
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|ARule")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|ARule", meta=(ToolTip="魚の検索・判定で使用するActorタグ名です。"))
     FName FishTagName = "Fish";
 
 
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Target")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Target", meta=(ToolTip="AIが参照する目標のワールド座標（cm）。モードに応じて実行中に更新されます。"))
     FVector TargetLocation = FVector::ZeroVector;
 
 
@@ -397,11 +459,11 @@ public:
     // SpawnMove
     // =========================================================
 
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|SpawnMove")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|SpawnMove", meta=(ToolTip="初期移動中に攻撃対象の検知を試す確率（0～1）。大きいほど選択されやすくなります。"))
     float SpawnMoveAttackChance = 0.03f;
 
 
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|SpawnMove")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|SpawnMove", meta=(ToolTip="SpawnMoveでの到着判定距離（cm）。大きいほど手前で到着扱いになります。"))
     float TargetReachedDistance = 150.0f;
 
 
@@ -409,19 +471,19 @@ public:
     // Devour
     // =========================================================
 
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Devour")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Devour", meta=(ToolTip="捕食対象の検索で使用するActorタグ名です。"))
     FName PlanktonTagName = "Plankton";
 
 
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Devour")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Devour", meta=(ToolTip="捕食対象の探索半径（cm）。大きいほど遠い候補を探します。"))
     float DevourSearchRadius = 1200.0f;
 
 
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Devour")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Devour", meta=(ToolTip="プランクトンへの接近完了距離（cm）。大きいほど手前で条件を満たします。"))
     float PlanktonReachedDistance = 100.0f;
 
 
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Devour")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Devour", meta=(ToolTip="捕食中に攻撃対象の検知を試す確率（0～1）。大きいほど選択されやすくなります。"))
     float DevourAttackChance = 0.20f;
 
 
@@ -433,59 +495,59 @@ public:
     // Attack
     // =========================================================
 
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Attack")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Attack", meta=(ToolTip="攻撃対象の探索半径（cm）。大きいほど遠い候補も対象になります。"))
     float AttackSearchRadius = 3000.0f;
 
 
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Attack")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Attack", meta=(ToolTip="チャージ開始を検討する水平距離（cm）。大きいほど遠方から開始できます。"))
     float AttackRange = 400.0f;
 
 
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Attack")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Attack", meta=(ToolTip="攻撃開始を許容する正面からの角度差（度）。大きいほど横向きでも開始できます。"))
     float AttackStartAngle = 35.0f;
 
 
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Attack")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Attack", meta=(ToolTip="攻撃範囲内でも角度条件を満たすまで照準を合わせます。"))
     bool bAimBeforeAttack = true;
 
 
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Attack")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Attack", meta=(ToolTip="攻撃前に照準を合わせる間の前進入力倍率。小さいほど移動を抑えます。"))
     float AttackAimMoveScale = 0.25f;
 
 
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Attack")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Attack", meta=(ToolTip="攻撃中の次回判断までの待ち時間の下限（秒）。値を大きくするとその端の待ち時間が長くなります。上下限を組み合わせて抽選します。"))
     float AttackThinkIntervalMin = 0.1f;
 
 
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Attack")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Attack", meta=(ToolTip="攻撃中の次回判断までの待ち時間の上限（秒）。値を大きくするとその端の待ち時間が長くなります。上下限を組み合わせて抽選します。"))
     float AttackThinkIntervalMax = 0.25f;
 
 
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Attack")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Attack", meta=(ToolTip="命中通知で攻撃継続を判定するHP比率（0～1）。大きいほど継続条件が厳しくなります。"))
     float AttackContinueHpRate = 0.80f;
 
 
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Attack")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Attack", meta=(ToolTip="命中後に逃走した対象を追う確率（0～1）。大きいほど選択されやすくなります。"))
     float ChaseFleeTargetChance = 0.50f;
 
 
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Attack")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Attack", meta=(ToolTip="逃走した対象を追う時間の下限（秒）。値を大きくするとその端の待ち時間が長くなります。上下限を組み合わせて抽選します。"))
     float ChaseFleeTimeMin = 3.0f;
 
 
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Attack")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Attack", meta=(ToolTip="逃走した対象を追う時間の上限（秒）。値を大きくするとその端の待ち時間が長くなります。上下限を組み合わせて抽選します。"))
     float ChaseFleeTimeMax = 6.0f;
 
 
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Attack")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Attack", meta=(ToolTip="追加攻撃用の確率設定（0～1）。現行C++にはこの変数の参照がありません。"))
     float AdditionalAttackChance = 0.70f;
 
 
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Attack")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Attack", meta=(ToolTip="攻撃継続時の次回判断までの時間の下限（秒）。値を大きくするとその端の待ち時間が長くなります。上下限を組み合わせて抽選します。"))
     float AttackContinueDelayMin = 0.3f;
 
 
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Attack")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Attack", meta=(ToolTip="攻撃継続時の次回判断までの時間の上限（秒）。値を大きくするとその端の待ち時間が長くなります。上下限を組み合わせて抽選します。"))
     float AttackContinueDelayMax = 0.8f;
 
 
@@ -499,28 +561,28 @@ public:
      *
      * 0.15 = 15%
      */
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Boredom")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Boredom", meta=(ToolTip="同じ対象への攻撃開始時の飽き確率の加算量（0～1）。大きいほど離脱しやすくなります。"))
     float BoredomIncreasePerAttack = 0.15f;
 
 
     /**
      * 飽き確率の最大値。
      */
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Boredom")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Boredom", meta=(ToolTip="飽きによる攻撃キャンセル確率の上限（0～1）。大きいほど連続攻撃を中断しやすくなります。"))
     float MaxBoredomChance = 0.90f;
 
 
     /**
      * 飽きによるAttackLock最短時間。
      */
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Boredom")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Boredom", meta=(ToolTip="飽きで攻撃をやめた後のクールダウンの下限（秒）。値を大きくするとその端の待ち時間が長くなります。上下限を組み合わせて抽選します。"))
     float BoredomCooldownMin = 2.0f;
 
 
     /**
      * 飽きによるAttackLock最長時間。
      */
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Boredom")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Boredom", meta=(ToolTip="飽きで攻撃をやめた後のクールダウンの上限（秒）。値を大きくするとその端の待ち時間が長くなります。上下限を組み合わせて抽選します。"))
     float BoredomCooldownMax = 6.0f;
 
     // =========================================================
@@ -533,7 +595,7 @@ public:
      *
      * 0.85 = 85%
      */
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|ModeDash")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|ModeDash", meta=(ToolTip="初期移動でダッシュを選ぶ確率（0～1）。大きいほど選択されやすくなります。"))
     float SpawnMoveDashChance = 0.85f;
 
 
@@ -543,7 +605,7 @@ public:
      *
      * 基本100%。
      */
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|ModeDash")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|ModeDash", meta=(ToolTip="逃走でダッシュを選ぶ確率（0～1）。大きいほど選択されやすくなります。"))
     float FleeDashChance = 1.0f;
 
 
@@ -553,7 +615,7 @@ public:
      *
      * 0.50 = 50%
      */
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|ModeDash")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|ModeDash", meta=(ToolTip="捕食で通常時にダッシュを選ぶ確率（0～1）。大きいほど選択されやすくなります。"))
     float DevourDashChance = 0.50f;
 
 
@@ -564,7 +626,7 @@ public:
      *
      * 0.90 = 90%
      */
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|ModeDash")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|ModeDash", meta=(ToolTip="捕食対象を競合している場合にダッシュを選ぶ確率（0～1）。大きいほど選択されやすくなります。"))
     float DevourCompetitiveDashChance = 0.90f;
 
 
@@ -575,21 +637,21 @@ public:
      *
      * 0.50 = 50%
      */
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|ModeDash")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|ModeDash", meta=(ToolTip="命中後の継続攻撃で退避ダッシュを予約する確率（0～1）。大きいほど選択されやすくなります。"))
     float AttackRetreatDashChance = 0.50f;
 
 
     /**
      * Attack退避ダッシュの最小回数。
      */
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|ModeDash")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|ModeDash", meta=(ToolTip="連続退避ダッシュ回数の下限（回）。大きいほど長く退避する候補になります。"))
     int32 AttackRetreatDashCountMin = 1;
 
 
     /**
      * Attack退避ダッシュの最大回数。
      */
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|ModeDash")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|ModeDash", meta=(ToolTip="連続退避ダッシュ回数の上限（回）。大きいほど長く退避する候補になります。"))
     int32 AttackRetreatDashCountMax = 2;
 
 
@@ -600,7 +662,7 @@ public:
      *
      * 45なら、退避方向から左右45度以内。
      */
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|ModeDash")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|ModeDash", meta=(ToolTip="退避方位に加えるランダム角度の幅（度）。大きいほど退避方向がばらつきます。"))
     float AttackRetreatRandomAngle = 45.0f;
 
 
@@ -610,42 +672,42 @@ public:
      *
      * 0.90 = 90%
      */
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|ModeDash")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|ModeDash", meta=(ToolTip="フックへ向かうときにダッシュを選ぶ確率（0～1）。大きいほど選択されやすくなります。"))
     float GoToHookDashChance = 0.90f;
 
     // =========================================================
     // Flee
     // =========================================================
 
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Flee")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Flee", meta=(ToolTip="低HP扱いにするHP比率の閾値（0～1）。大きいほど低HP側の逃走抽選に入りやすくなります。"))
     float LowHpFleeThreshold = 0.20f;
 
 
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Flee")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Flee", meta=(ToolTip="中HP扱いにするHP比率の上限（0～1）。低HP側の閾値より上に設定します。"))
     float MidHpFleeThreshold = 0.80f;
 
 
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Flee")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Flee", meta=(ToolTip="低HP時に逃走を選ぶ確率（0～1）。大きいほど選択されやすくなります。"))
     float LowHpFleeChance = 0.70f;
 
 
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Flee")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Flee", meta=(ToolTip="中HP時に逃走を選ぶ確率（0～1）。大きいほど選択されやすくなります。"))
     float MidHpFleeChance = 0.20f;
 
 
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Flee")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Flee", meta=(ToolTip="逃走を終える距離の基準（セル）。大きいほど遠くまで逃げます。"))
     float FleeEndDistanceCells = 12.0f;
 
 
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Flee")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Flee", meta=(ToolTip="逃走中の次回判断までの待ち時間の下限（秒）。値を大きくするとその端の待ち時間が長くなります。上下限を組み合わせて抽選します。"))
     float FleeThinkIntervalMin = 0.15f;
 
 
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Flee")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Flee", meta=(ToolTip="逃走中の次回判断までの待ち時間の上限（秒）。値を大きくするとその端の待ち時間が長くなります。上下限を組み合わせて抽選します。"))
     float FleeThinkIntervalMax = 0.35f;
 
 
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Flee")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Flee", meta=(ToolTip="逃走方向の計算で相手から離れる方向に掛ける重み。大きいほど離脱を優先します。"))
     float FleeAwayWeight = 2.0f;
 
 
@@ -653,43 +715,43 @@ public:
     // GoToHook
     // =========================================================
 
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|GoToHook")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|GoToHook", meta=(ToolTip="フックへ向かう判断に使うプランクトン数（個）。大きいほど多く取得してから向かいます。"))
     int32 ForceGoToHookPlanktonCount = 40;
 
 
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|GoToHook")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|GoToHook", meta=(ToolTip="フックへ向かう途中の敵検知範囲（セル）。CellSizeでcmに換算します。"))
     float GoToHookEnemyDetectCells = 3.0f;
 
 
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|GoToHook")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|GoToHook", meta=(ToolTip="フックへの移動中に距離補正前の攻撃抽選に使う上限確率（0～1）。大きいほど選択されやすくなります。"))
     float GoToHookMaxAttackChance = 0.30f;
 
 
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|GoToHook")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|GoToHook", meta=(ToolTip="フック付近で攻撃を控える距離（セル）。大きいほど攻撃しない範囲が広がります。"))
     float GoToHookNoAttackDistanceCells = 4.0f;
 
 
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|GoToHook")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|GoToHook", meta=(ToolTip="フックから離れたときの攻撃確率補正に使う距離（セル）。NoAttack側の距離と組み合わせます。"))
     float GoToHookMaxAttackDistanceCells = 12.0f;
 
 
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|GoToHook")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|GoToHook", meta=(ToolTip="フック付近に到着したとみなす水平距離（cm）。大きいほど手前で停止します。"))
     float HookReachedDistance = 150.0f;
 
 
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|GoToHook")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|GoToHook", meta=(ToolTip="フックへ移動中の次回判断までの待ち時間の下限（秒）。値を大きくするとその端の待ち時間が長くなります。上下限を組み合わせて抽選します。"))
     float GoToHookThinkIntervalMin = 0.15f;
 
 
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|GoToHook")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|GoToHook", meta=(ToolTip="フックへ移動中の次回判断までの待ち時間の上限（秒）。値を大きくするとその端の待ち時間が長くなります。上下限を組み合わせて抽選します。"))
     float GoToHookThinkIntervalMax = 0.35f;
 
 
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|GoToHook")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|GoToHook", meta=(ToolTip="次回のフック検索までの間隔の下限（秒）。値を大きくするとその端の待ち時間が長くなります。上下限を組み合わせて抽選します。"))
     float HookSearchIntervalMin = 1.0f;
 
 
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|GoToHook")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|GoToHook", meta=(ToolTip="次回のフック検索までの間隔の上限（秒）。値を大きくするとその端の待ち時間が長くなります。上下限を組み合わせて抽選します。"))
     float HookSearchIntervalMax = 2.0f;
 
 
@@ -697,24 +759,24 @@ public:
     // 強いAI / 弱いAI
     // =========================================================
 
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|FishChange")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|FishChange", meta=(ToolTip="強いAIが攻撃モードで魚種変更を試す確率（0～1）。大きいほど選択されやすくなります。"))
     float StrongFishChangeChance = 0.80f;
 
 
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|FishChange")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|FishChange", meta=(ToolTip="弱いAIが攻撃モードで魚種変更を試す確率（0～1）。大きいほど選択されやすくなります。"))
     float WeakFishChangeChance = 0.20f;
 
     // =========================================================
     // Vision Debug
     // =========================================================
 
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Vision|Debug")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Vision|Debug", meta=(ToolTip="視野範囲のデバッグ描画を表示します。"))
     bool bDrawVisionConeDebug = true;
 
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Vision|Debug")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Vision|Debug", meta=(ToolTip="視野デバッグ線の保持時間（秒）。大きいほど描画が長く残ります。"))
     float VisionConeDebugDuration = 0.0f;
 
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Vision|Debug")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Vision|Debug", meta=(ToolTip="視野デバッグ線の太さ。大きいほど太く描画します。"))
     float VisionConeDebugThickness = 2.0f;
 
 
@@ -791,6 +853,44 @@ private:
 
 
     bool bInitializedStuckCheck = false;
+
+    enum class EStuckMovement : uint8 { None, Swim, Dash, TunaDash };
+    EStuckMovement LastStuckMovement = EStuckMovement::None;
+    bool bMovementRecoverySuspended = false;
+    bool bRecoveringFromStuck = false;
+    bool bSteeringMovementRequested = false;
+    float StuckRecoveryEndTime = 0.0f;
+    float StuckDashBlockedUntil = 0.0f;
+    float NextStuckRecoveryTime = 0.0f;
+    FVector StuckRecoveryStart = FVector::ZeroVector;
+    FVector StuckRecoveryGoal = FVector::ZeroVector;
+    int32 StuckRecoveryFailures = 0;
+    float LastNormalEscapeTime = -BIG_NUMBER;
+    FVector LastNormalEscapeOrigin = FVector::ZeroVector;
+    bool bForcedRecoveryActive = false;
+    bool bForcedRecoveryTimedOut = false;
+    float NextRecoverySiteCheckTime = 0.0f;
+    float ForcedRecoveryEndTime = 0.0f;
+    FVector ForcedRecoverySafeLocation = FVector::ZeroVector;
+    TOptional<FVector> LastVerifiedSwimLocation;
+    TOptional<FVector> LastFailedRecoveryGoal;
+    float NextSwimLocationCheckTime = 0.0f;
+    TOptional<FVector> WatchdogLocation;
+    float WatchdogStationarySeconds = 0.0f;
+    float NextWatchdogAttemptTime = 0.0f;
+    float WatchdogWanderWaitUntil = 0.0f;
+    float WatchdogChargeStartedTime = -1.0f;
+    bool bWatchdogRelocating = false;
+    ECollisionResponse SavedFishObstacleResponse = ECR_Block;
+    TWeakObjectPtr<class UCapsuleComponent> ForcedRecoveryCapsule;
+    bool bTryLeftRecoveryFirst = true;
+
+    float NextObstacleProbeTime = 0.0f;
+    float HoldObstacleDirectionUntil = 0.0f;
+    FVector CachedSwimDirection = FVector::ZeroVector;
+    bool bUsingAvoidanceDirection = false;
+    bool bForwardProbeBlocked = false;
+    FVector2D LastProbeCapsuleSize = FVector2D::ZeroVector;
 
 
     // =========================================================
@@ -1140,28 +1240,31 @@ private:
     // Stuck Detection
     // =========================================================
 
-    void UpdateStuckDetection(float DeltaTime);
-
-
+    void UpdateStuckDetection(EStuckMovement Movement);
     void ResetStuckDetection();
-
-
-    bool IsStuckNow() const;
-
-
     void HandleStuck();
-
-
-    void HandleGoToHookStuck();
-
-
-    void HandleAttackStuck();
-
-
-    bool MoveToStuckEscapeLocation(
-        const FVector& BaseAwayDirection
-    );
-
+    void TickStuckRecovery(float DeltaTime);
+    bool FindStuckRecoveryGoal(FVector& OutGoal) const;
+    void LogStuckRecovery(const TCHAR* Event) const;
+    void FinishStuckRecovery(bool bEscaped);
+    void RecordNormalRecoveryResult(bool bEscaped);
+    bool TryStartForcedRecovery();
+    void TickForcedRecovery();
+    bool TickStuckWatchdog(float DeltaTime);
+    void ResetStuckWatchdog();
+    void RestoreForcedRecoveryCollision();
+    bool FindForcedRecoverySafeLocation(FVector& OutLocation, FString* OutDiagnostics = nullptr) const;
+    bool FindWatchdogRecoveryPoint(FVector& OutLocation, FString& OutPointName) const;
+    bool IsWatchdogRecoveryPointClear(const FVector& Location, ECollisionResponse FishResponse,
+        const TCHAR** OutFailure) const;
+    bool FindRecoveryFloor(const FVector& Location, float& OutFloorZ) const;
+    bool IsRecoverySwimLocation(const FVector& Location, ECollisionResponse FishObstacleResponse,
+        const TCHAR** OutFailure = nullptr, bool bRequireSwimExits = true) const;
+    bool IsForcedRecoveryRouteClear(const FVector& Location) const;
+    bool CanRunMovementRecovery() const;
+    bool SweepSwimDirection(const FVector& Direction, float Distance, FHitResult& Hit) const;
+    FVector ChooseSwimDirection(const FVector& Preferred, float Distance);
+    void UpdateObstacleAvoidance(const FVector& Preferred, float Distance);
 
     // =========================================================
     // Flee

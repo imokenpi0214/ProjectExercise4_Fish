@@ -1,6 +1,16 @@
 #include "EnemyAIBrainComponent.h"
 
 #include "AIController.h"
+#include "AITunaDashInterface.h"
+#include "CollisionShape.h"
+#include "Components/CapsuleComponent.h"
+#include "DashWallBounceComponent.h"
+#include "Engine/World.h"
+#include "Engine/TargetPoint.h"
+#include "Engine/CollisionProfile.h"
+#include "GameFramework/Character.h"
+#include "GameFramework/CharacterMovementComponent.h"
+#include "Navigation/PathFollowingComponent.h"
 #include "EnemyAIAttackComponent.h"
 #include "NavigationSystem.h"
 #include "GameFramework/Pawn.h"
@@ -13,6 +23,11 @@
 // =========================================================
 // static変数定義
 // =========================================================
+
+namespace
+{
+constexpr ECollisionChannel FishObstacleChannel = ECC_GameTraceChannel1;
+}
 
 TMap<
     TWeakObjectPtr<AActor>,
@@ -55,6 +70,11 @@ void UEnemyAIBrainComponent::BeginPlay()
     NextHookSearchTime = 0.0f;
 
     ResetStuckDetection();
+    if (GetWorld())
+    {
+        NextObstacleProbeTime = GetWorld()->GetTimeSeconds() +
+            FMath::FRandRange(0.0f, FMath::Max(0.03f, ObstacleProbeInterval));
+    }
 
     LockAttackForSeconds(InitialAttackLockDuration);
 }
@@ -63,6 +83,12 @@ void UEnemyAIBrainComponent::BeginPlay()
 // =========================================================
 // TickComponent
 // =========================================================
+
+void UEnemyAIBrainComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
+{
+    RestoreForcedRecoveryCollision();
+    Super::EndPlay(EndPlayReason);
+}
 
 void UEnemyAIBrainComponent::TickComponent(
     float DeltaTime,
@@ -88,11 +114,7 @@ void UEnemyAIBrainComponent::TickComponent(
         OwnerPawn = Cast<APawn>(GetOwner());
     }
 
-    if (!OwnerAIController && OwnerPawn)
-    {
-        OwnerAIController =
-            Cast<AAIController>(OwnerPawn->GetController());
-    }
+    OwnerAIController = OwnerPawn ? Cast<AAIController>(OwnerPawn->GetController()) : nullptr;
 
     if (!AIAttackComponent)
     {
@@ -101,32 +123,66 @@ void UEnemyAIBrainComponent::TickComponent(
             : nullptr;
     }
 
-    if (bSpecialMovementActive)
+    if (!CanRunMovementRecovery())
     {
-        DrawVisionConeDebug();
+        if (bRecoveringFromStuck)
+        {
+            FinishStuckRecovery(false);
+        }
+        ResetStuckDetection();
+        ResetStuckWatchdog();
+        bSteeringMovementRequested = false;
         return;
     }
 
-    // =========================================================
-    // 既存ダッシュ中
-    // =========================================================
-    //
-    // Attack目的・逃走目的・移動目的に関係なく、
-    // ダッシュはすべてEnemyAIAttackComponentの
-    // 同じダッシュ処理を使用する。
-    //
-    // チャージ中を含めてBrain側の通常移動を止める。
-    // これにより、StartDashAttack(nullptr)を呼んだ後に
-    // MoveToやSteeringで向きが変わるのを防ぐ。
-    // =========================================================
-
-    if (
-        AIAttackComponent
-        && AIAttackComponent->IsAttacking()
-    )
+    const auto* WallBounce = OwnerPawn->FindComponentByClass<UDashWallBounceComponent>();
+    if (WallBounce && WallBounce->IsWallStunned())
     {
-        DrawVisionConeDebug();
+        if (bRecoveringFromStuck)
+        {
+            FinishStuckRecovery(false);
+        }
+        ResetStuckDetection();
+        ResetStuckWatchdog();
+        bSteeringMovementRequested = false;
+        return;
+    }
 
+    if (TickStuckWatchdog(DeltaTime))
+    {
+        return;
+    }
+
+    if (bForcedRecoveryActive)
+    {
+        TickForcedRecovery();
+        return;
+    }
+
+    if (bRecoveringFromStuck)
+    {
+        TickStuckRecovery(DeltaTime);
+        return;
+    }
+
+    if (bSpecialMovementActive || (AIAttackComponent &&
+        (AIAttackComponent->IsAttacking() || AIAttackComponent->IsTunaDashActive())))
+    {
+        bSteeringMovementRequested = false;
+        EStuckMovement Movement = EStuckMovement::None;
+        if (AIAttackComponent && !AIAttackComponent->IsCharging())
+        {
+            if (AIAttackComponent->IsTunaDashActive())
+            {
+                Movement = EStuckMovement::TunaDash;
+            }
+            else if (AIAttackComponent->IsDashing())
+            {
+                Movement = EStuckMovement::Dash;
+            }
+        }
+        UpdateStuckDetection(Movement);
+        DrawVisionConeDebug();
         return;
     }
 
@@ -162,18 +218,48 @@ void UEnemyAIBrainComponent::TickComponent(
         break;
     }
 
-    UpdateStuckDetection(DeltaTime);
-
-    if (
-        bUseForwardOnlyMovement
-        && bHasSteeringTargetLocation
-        && !(AIAttackComponent && AIAttackComponent->IsAttacking())
-    )
+    const bool bDashNow = bSpecialMovementActive || (AIAttackComponent &&
+        (AIAttackComponent->IsAttacking() || AIAttackComponent->IsTunaDashActive()));
+    const bool bPathMoving = OwnerAIController->GetMoveStatus() == EPathFollowingStatus::Moving;
+    const bool bHasSwimIntent = !bDashNow &&
+        ((bHasSteeringTargetLocation && bSteeringMovementRequested) || bPathMoving);
+    UpdateStuckDetection(bHasSwimIntent ? EStuckMovement::Swim : EStuckMovement::None);
+    if (bHasSwimIntent && !bRecoveringFromStuck && bUseForcedRecovery &&
+        OwnerPawn->GetVelocity().SizeSquared2D() >= FMath::Square(100.0f))
     {
-        MoveForwardOnlyToLocation(
-            SteeringTargetLocation,
-            DeltaTime
-        );
+        const float Now = GetWorld()->GetTimeSeconds();
+        if (Now >= NextSwimLocationCheckTime)
+        {
+            NextSwimLocationCheckTime = Now + FMath::FRandRange(2.0f, 3.0f);
+            const FVector Location = OwnerPawn->GetActorLocation();
+            if (IsRecoverySwimLocation(Location, ECR_Block))
+            {
+                LastVerifiedSwimLocation = Location;
+            }
+        }
+    }
+
+    bSteeringMovementRequested = false;
+    if (!bRecoveringFromStuck && !bDashNow && bHasSteeringTargetLocation)
+    {
+        MoveForwardOnlyToLocation(SteeringTargetLocation, DeltaTime);
+    }
+    else if (!bRecoveringFromStuck && !bDashNow && bPathMoving && bUseObstacleAvoidance)
+    {
+        const FVector Goal = OwnerAIController->GetImmediateMoveDestination();
+        const FVector Offset = Goal - OwnerPawn->GetActorLocation();
+        const FVector Direction = Offset.GetSafeNormal2D();
+        if (!Direction.IsNearlyZero())
+        {
+            UpdateObstacleAvoidance(Direction, Offset.Size2D());
+            if (bUsingAvoidanceDirection && !CachedSwimDirection.IsNearlyZero())
+            {
+                OwnerAIController->StopMovement();
+                SteeringTargetLocation = Goal;
+                bHasSteeringTargetLocation = true;
+                MoveForwardOnlyToLocation(Goal, DeltaTime);
+            }
+        }
     }
     DrawVisionConeDebug();
 }
@@ -232,8 +318,6 @@ void UEnemyAIBrainComponent::SetAIMode(
     }
 
     CurrentMode = NewMode;
-
-    ResetStuckDetection();
 
     SetNextDecisionTime(0.05f, 0.15f);
 
@@ -486,6 +570,13 @@ void UEnemyAIBrainComponent::ResetAICarryState()
     {
         return;
     }
+
+    if (bForcedRecoveryActive)
+    {
+        FinishStuckRecovery(false);
+    }
+    StuckRecoveryFailures = 0;
+    LastNormalEscapeTime = -BIG_NUMBER;
 
     EatenPlanktonCount = 0;
 
@@ -986,6 +1077,7 @@ void UEnemyAIBrainComponent::TickWander(
     const float RandomValue =
         FMath::FRand();
 
+    WatchdogWanderWaitUntil = 0.0f;
     if (RandomValue < 0.3f)
     {
         if (OwnerAIController)
@@ -999,6 +1091,7 @@ void UEnemyAIBrainComponent::TickWander(
             WanderWaitMin,
             WanderWaitMax
         );
+        WatchdogWanderWaitUntil = NextDecisionTime;
 
         return;
     }
@@ -1255,7 +1348,7 @@ void UEnemyAIBrainComponent::TickAttack(
     // 攻撃範囲内
     // =========================================================
 
-    if (IsNearAttackTarget())
+    if (IsNearAttackTarget() && !IsDashBlockedForRecovery())
     {
         // -----------------------------------------------------
         // 正面に捉える
@@ -2551,290 +2644,957 @@ void UEnemyAIBrainComponent::ReleaseCurrentTargetActor()
 // Stuck Detection
 // =========================================================
 
-void UEnemyAIBrainComponent::UpdateStuckDetection(
-    float DeltaTime
-)
+bool UEnemyAIBrainComponent::CanRunMovementRecovery() const
 {
-    if (!bUseStuckDetection)
+    if (!IsValid(OwnerPawn) || !OwnerAIController ||
+        OwnerPawn->GetController() != OwnerAIController || bMovementRecoverySuspended ||
+        OwnerPawn->GetAttachParentActor())
+    {
+        return false;
+    }
+
+    const ACharacter* Character = Cast<ACharacter>(OwnerPawn);
+    const UCharacterMovementComponent* Movement =
+        Character ? Character->GetCharacterMovement() : nullptr;
+    return Movement && Movement->MovementMode != MOVE_None;
+}
+
+bool UEnemyAIBrainComponent::IsDashBlockedForRecovery() const
+{
+    return bMovementRecoverySuspended || bRecoveringFromStuck || IsForcedRecoveryActive() ||
+        (GetWorld() && GetWorld()->GetTimeSeconds() < StuckDashBlockedUntil);
+}
+
+bool UEnemyAIBrainComponent::IsForcedRecoveryActive() const
+{
+    return bForcedRecoveryActive || bWatchdogRelocating;
+}
+
+bool UEnemyAIBrainComponent::IsMovementRecoverySuspended() const
+{
+    return bMovementRecoverySuspended;
+}
+
+void UEnemyAIBrainComponent::SetMovementRecoverySuspended(bool bSuspended)
+{
+    if (!GetOwner() || !GetOwner()->HasAuthority())
     {
         return;
     }
 
-    if (!OwnerPawn || !GetWorld())
+    if (bMovementRecoverySuspended == bSuspended)
     {
         return;
     }
 
-    if (
-        AIAttackComponent
-        && AIAttackComponent->IsAttacking()
-    )
+    bMovementRecoverySuspended = bSuspended;
+    ResetStuckWatchdog();
+    LogStuckRecovery(bSuspended ? TEXT("Suspended") : TEXT("Resumed"));
+    bSteeringMovementRequested = false;
+    ResetStuckDetection();
+    if (bSuspended)
+    {
+        StuckRecoveryFailures = 0;
+        LastNormalEscapeTime = -BIG_NUMBER;
+        if (bRecoveringFromStuck)
+        {
+            FinishStuckRecovery(false);
+        }
+        if (OwnerAIController)
+        {
+            OwnerAIController->StopMovement();
+        }
+        if (AIAttackComponent && (AIAttackComponent->IsAttacking() || AIAttackComponent->IsTunaDashActive()))
+        {
+            AIAttackComponent->StopDashForRecovery();
+        }
+    }
+}
+
+void UEnemyAIBrainComponent::UpdateStuckDetection(EStuckMovement Movement)
+{
+    if (!bUseStuckDetection || Movement == EStuckMovement::None ||
+        Movement != LastStuckMovement)
     {
         ResetStuckDetection();
+        LastStuckMovement = Movement;
         return;
     }
 
-    if (
-        CurrentMode != EEnemyAIMode::Attack
-        && CurrentMode != EEnemyAIMode::GoToHook
-    )
+    const float Now = GetWorld()->GetTimeSeconds();
+    const FVector Location = OwnerPawn->GetActorLocation();
+    if (!bInitializedStuckCheck ||
+        FVector::Dist2D(Location, LastStuckCheckLocation) >= FMath::Max(1.0f, StuckMoveThreshold))
     {
-        ResetStuckDetection();
-        return;
-    }
-
-    const FVector CurrentLocation =
-        OwnerPawn->GetActorLocation();
-
-    if (!bInitializedStuckCheck)
-    {
-        LastStuckCheckLocation = CurrentLocation;
-
-        LastMovedEnoughTime =
-            GetWorld()->GetTimeSeconds();
-
+        LastStuckCheckLocation = Location;
+        LastMovedEnoughTime = Now;
         bInitializedStuckCheck = true;
         return;
     }
 
-    const float MovedDistance =
-        FVector::Dist2D(
-            CurrentLocation,
-            LastStuckCheckLocation
-        );
-
-    const bool bIsAttackAimingButNotAligned =
-        CurrentMode == EEnemyAIMode::Attack
-        && bAimBeforeAttack
-        && IsTargetFishValid()
-        && IsNearAttackTarget()
-        && !IsTargetInAttackAngle();
-
-    if (
-        MovedDistance >= StuckMoveThreshold
-        && !bIsAttackAimingButNotAligned
-    )
-    {
-        LastStuckCheckLocation = CurrentLocation;
-
-        LastMovedEnoughTime =
-            GetWorld()->GetTimeSeconds();
-
-        return;
-    }
-
-    if (IsStuckNow())
+    if (Now >= NextStuckRecoveryTime &&
+        Now - LastMovedEnoughTime >= FMath::Max(0.1f, StuckTimeThreshold))
     {
         HandleStuck();
     }
 }
 
-
 void UEnemyAIBrainComponent::ResetStuckDetection()
 {
-    if (!OwnerPawn || !GetWorld())
+    LastStuckMovement = EStuckMovement::None;
+    bInitializedStuckCheck = OwnerPawn && GetWorld();
+    if (bInitializedStuckCheck)
     {
-        bInitializedStuckCheck = false;
-        return;
+        LastStuckCheckLocation = OwnerPawn->GetActorLocation();
+        LastMovedEnoughTime = GetWorld()->GetTimeSeconds();
     }
-
-    LastStuckCheckLocation =
-        OwnerPawn->GetActorLocation();
-
-    LastMovedEnoughTime =
-        GetWorld()->GetTimeSeconds();
-
-    bInitializedStuckCheck = true;
 }
-
-
-bool UEnemyAIBrainComponent::IsStuckNow() const
-{
-    if (!GetWorld())
-    {
-        return false;
-    }
-
-    return
-        GetWorld()->GetTimeSeconds()
-        - LastMovedEnoughTime
-        >= StuckTimeThreshold;
-}
-
 
 void UEnemyAIBrainComponent::HandleStuck()
 {
-    switch (CurrentMode)
+    LogStuckRecovery(TEXT("Stuck detected"));
+    const float SinceEscape = GetWorld()->GetTimeSeconds() - LastNormalEscapeTime;
+    if (SinceEscape <= FMath::Max(0.0f, StuckRepeatWindow) &&
+        FVector::Dist2D(OwnerPawn->GetActorLocation(), LastNormalEscapeOrigin) <= StuckEscapeDistance)
     {
-    case EEnemyAIMode::GoToHook:
-        HandleGoToHookStuck();
-        break;
-
-    case EEnemyAIMode::Attack:
-        HandleAttackStuck();
-        break;
-
-    default:
-        ResetStuckDetection();
-        break;
+        ++StuckRecoveryFailures;
+        LastFailedRecoveryGoal = OwnerPawn->GetActorLocation();
     }
-}
-
-
-void UEnemyAIBrainComponent::HandleGoToHookStuck()
-{
-    TargetHookActor = nullptr;
-    bWaitingForHook = false;
-    bHasSteeringTargetLocation = false;
-
-    if (OwnerAIController)
+    else if (LastNormalEscapeTime > -BIG_NUMBER)
     {
-        OwnerAIController->StopMovement();
+        StuckRecoveryFailures = 0;
     }
-
-    ResetStuckDetection();
-
-    RequestActiveHookSearch();
-
-    if (!IsHookTargetValid())
+    LastNormalEscapeTime = -BIG_NUMBER;
+    const float Now = GetWorld()->GetTimeSeconds();
+    bRecoveringFromStuck = true;
+    OwnerAIController->StopMovement();
+    if (AIAttackComponent)
     {
-        bWaitingForHook = true;
+        AIAttackComponent->StopDashForRecovery();
+    }
+    OwnerPawn->ConsumeMovementInputVector();
 
-        SetAIMode(EEnemyAIMode::Wander);
-
+    if (TryStartForcedRecovery())
+    {
         return;
     }
 
-    SetAIMode(EEnemyAIMode::GoToHook);
-}
-
-
-void UEnemyAIBrainComponent::HandleAttackStuck()
-{
-    AActor* OldTargetActor =
-        TargetFishActor;
-
-    FVector AwayDirection =
-        FVector::ZeroVector;
-
-    if (OwnerPawn && IsValid(OldTargetActor))
+    StuckRecoveryGoal = FVector::ZeroVector;
+    const bool bFoundGoal = FindStuckRecoveryGoal(StuckRecoveryGoal);
+    bTryLeftRecoveryFirst = !bTryLeftRecoveryFirst;
+    if (!bFoundGoal)
     {
-        AwayDirection =
-            OwnerPawn->GetActorLocation()
-            - OldTargetActor->GetActorLocation();
-
-        AwayDirection.Z = 0.0f;
+        LogStuckRecovery(TEXT("No navigable escape goal"));
+        RecordNormalRecoveryResult(false);
+        return;
     }
 
-    if (AwayDirection.IsNearlyZero())
+    StuckRecoveryStart = OwnerPawn->GetActorLocation();
+    StuckRecoveryEndTime = Now + FMath::Max(0.1f, StuckRecoveryDuration);
+    NextRecoverySiteCheckTime = Now;
+    LogStuckRecovery(TEXT("Recovery started"));
+    if (bDebugStuckRecovery)
     {
-        AwayDirection = FVector(
-            FMath::FRandRange(-1.0f, 1.0f),
-            FMath::FRandRange(-1.0f, 1.0f),
-            0.0f
-        );
+        DrawDebugLine(GetWorld(), StuckRecoveryStart, StuckRecoveryGoal, FColor::Cyan,
+            false, StuckRecoveryDuration, 0, 3.0f);
+        DrawDebugSphere(GetWorld(), StuckRecoveryGoal, 35.0f, 12, FColor::Cyan,
+            false, StuckRecoveryDuration);
     }
 
-    AwayDirection.Normalize();
-
-    if (
-        AIAttackComponent
-        && AIAttackComponent->IsAttacking()
-    )
-    {
-        AIAttackComponent->CancelDashAttack();
-    }
-
-    if (OwnerAIController)
-    {
-        OwnerAIController->StopMovement();
-    }
-
-    ReleaseCurrentTargetActor();
-
-    bHasSteeringTargetLocation = false;
-
+    CachedSwimDirection = FVector::ZeroVector;
+    HoldObstacleDirectionUntil = 0.0f;
+    NextObstacleProbeTime = Now;
     ResetStuckDetection();
-
-    SetAIMode(EEnemyAIMode::Wander);
-
-    LockAttackForSeconds(StuckAttackLockDuration);
-
-    MoveToStuckEscapeLocation(AwayDirection);
-
-    SetNextDecisionTime(
-        StuckAttackLockDuration,
-        StuckAttackLockDuration + 0.25f
-    );
 }
 
-
-bool UEnemyAIBrainComponent::MoveToStuckEscapeLocation(
-    const FVector& BaseAwayDirection
-)
+void UEnemyAIBrainComponent::TickStuckRecovery(float DeltaTime)
 {
-    if (!OwnerPawn)
+    const float Now = GetWorld()->GetTimeSeconds();
+    const float Distance = FVector::Dist2D(StuckRecoveryStart, OwnerPawn->GetActorLocation());
+    if (Distance >= FMath::Max(1.0f, StuckRecoveryMoveDistance) && Now >= NextRecoverySiteCheckTime)
+    {
+        NextRecoverySiteCheckTime = Now + 0.1f;
+        if (IsRecoverySwimLocation(OwnerPawn->GetActorLocation(), ECR_Block))
+        {
+            RecordNormalRecoveryResult(true);
+            return;
+        }
+    }
+    if (Now >= StuckRecoveryEndTime)
+    {
+        RecordNormalRecoveryResult(false);
+        return;
+    }
+
+    const FVector Direction = (StuckRecoveryGoal - OwnerPawn->GetActorLocation()).GetSafeNormal2D();
+    if (!Direction.IsNearlyZero())
+    {
+        const FRotator Current = OwnerPawn->GetActorRotation();
+        OwnerPawn->SetActorRotation(FMath::RInterpTo(
+            FRotator(0.0f, Current.Yaw, 0.0f), Direction.Rotation(), DeltaTime, TurnInterpSpeed));
+        // Apply escape input in world space while the fish turns.
+        OwnerPawn->AddMovementInput(Direction, FMath::Clamp(StuckRecoveryInputScale, 0.1f, 1.0f));
+    }
+}
+
+bool UEnemyAIBrainComponent::FindStuckRecoveryGoal(FVector& OutGoal) const
+{
+    auto* Nav = UNavigationSystemV1::GetCurrent(GetWorld());
+    const auto* Character = Cast<ACharacter>(OwnerPawn);
+    const auto* Capsule = Character ? Character->GetCapsuleComponent() : nullptr;
+    if (!Nav || !Capsule)
     {
         return false;
     }
 
-    UNavigationSystemV1* NavSys =
-        UNavigationSystemV1::GetCurrent(GetWorld());
+    const FVector Origin = OwnerPawn->GetActorLocation();
+    const FVector Forward = OwnerPawn->GetActorForwardVector().GetSafeNormal2D();
+    const float Angle = FMath::Clamp(StuckEscapeAngle, 100.0f, 180.0f);
+    const float FirstAngle = bTryLeftRecoveryFirst ? -Angle : Angle;
+    const float Distance = FMath::Max(1.0f, StuckEscapeDistance);
+    const FVector Extent(150.0, 150.0, Capsule->GetScaledCapsuleHalfHeight() + 100.0);
+    const float Angles[] = {FirstAngle, -FirstAngle, 180.0f};
+    for (const float Yaw : Angles)
+    {
+        const FVector Heading = Forward.RotateAngleAxis(Yaw, FVector::UpVector);
+        for (const float Scale : {1.0f, 0.5f})
+        {
+            FNavLocation Projected;
+            if (!Nav->ProjectPointToNavigation(Origin + Heading * Distance * Scale, Projected, Extent))
+            {
+                continue;
+            }
 
-    if (!NavSys)
+            const FVector Candidate(Projected.Location.X, Projected.Location.Y, Origin.Z);
+            if ((LastFailedRecoveryGoal.IsSet() &&
+                 FVector::Dist2D(Candidate, LastFailedRecoveryGoal.GetValue()) < Capsule->GetScaledCapsuleRadius() * 2.0f) ||
+                !IsRecoverySwimLocation(Candidate, ECR_Block))
+            {
+                continue;
+            }
+
+            const FVector Offset = Candidate - Origin;
+            const FVector Direction = Offset.GetSafeNormal2D();
+            const float HorizontalDistance = Offset.Size2D();
+            if (HorizontalDistance < FMath::Max(1.0f, StuckRecoveryMoveDistance) ||
+                FVector::DotProduct(Direction, Heading) < 0.7f)
+            {
+                continue;
+            }
+
+            FHitResult Hit;
+            if (!SweepSwimDirection(Direction, HorizontalDistance, Hit))
+            {
+                OutGoal = Candidate;
+                return true;
+            }
+
+            // A floor or wall already touching the capsule can block an outward sweep.
+            // Verify the rest of this route from the far side before trying it.
+            const FVector End = Capsule->GetComponentLocation() + Direction * HorizontalDistance;
+            if (Hit.bStartPenetrating && FVector::DotProduct(Direction, Hit.Normal) > 0.25f)
+            {
+                FHitResult Reverse;
+                const float Radius = Capsule->GetScaledCapsuleRadius();
+                const auto Shape = FCollisionShape::MakeCapsule(Radius, Capsule->GetScaledCapsuleHalfHeight());
+                const FCollisionQueryParams Query(SCENE_QUERY_STAT(NPCRecoveryClearance), false, OwnerPawn);
+                const FCollisionResponseParams Responses(Capsule->GetCollisionResponseToChannels());
+                const bool bBlocked = GetWorld()->SweepSingleByChannel(Reverse, End, Capsule->GetComponentLocation(),
+                    Capsule->GetComponentQuat(), Capsule->GetCollisionObjectType(), Shape, Query, Responses);
+                if (!bBlocked || (!Reverse.bStartPenetrating && Reverse.GetComponent() == Hit.GetComponent() &&
+                    FVector::Dist2D(Reverse.Location, Capsule->GetComponentLocation()) <= Radius))
+                {
+                    OutGoal = Candidate;
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
+void UEnemyAIBrainComponent::LogStuckRecovery(const TCHAR* Event) const
+{
+    if (bDebugStuckRecovery)
+    {
+        UE_LOG(LogTemp, Log, TEXT("[NPC Stuck] %s %s Mode=%d Suspended=%d Goal=%s"),
+            *GetNameSafe(GetOwner()), Event, static_cast<int32>(CurrentMode), bMovementRecoverySuspended,
+            *StuckRecoveryGoal.ToCompactString());
+    }
+}
+
+void UEnemyAIBrainComponent::FinishStuckRecovery(bool bEscaped)
+{
+    if (bForcedRecoveryActive)
+    {
+        LogStuckRecovery(bEscaped ? TEXT("Forced recovery ended safely") : TEXT("Forced recovery interrupted"));
+        RestoreForcedRecoveryCollision();
+        StuckRecoveryFailures = 0;
+        LastNormalEscapeTime = bEscaped ? GetWorld()->GetTimeSeconds() : -BIG_NUMBER;
+        LastNormalEscapeOrigin = StuckRecoveryStart;
+        if (bEscaped)
+        {
+            LastVerifiedSwimLocation = OwnerPawn->GetActorLocation();
+        }
+    }
+    LogStuckRecovery(bEscaped ? TEXT("Recovery succeeded") : TEXT("Recovery failed or interrupted"));
+    const float Now = GetWorld()->GetTimeSeconds();
+    bRecoveringFromStuck = false;
+    StuckDashBlockedUntil = Now + FMath::Max(0.0f, StuckAttackLockDuration);
+    NextStuckRecoveryTime = bEscaped ? Now : Now + FMath::FRandRange(0.5f, 1.0f);
+    if (OwnerPawn)
+    {
+        OwnerPawn->ConsumeMovementInputVector();
+    }
+    CachedSwimDirection = FVector::ZeroVector;
+    bUsingAvoidanceDirection = false;
+    bForwardProbeBlocked = false;
+    HoldObstacleDirectionUntil = 0.0f;
+    NextObstacleProbeTime = Now + FMath::FRandRange(0.0f, FMath::Max(0.03f, ObstacleProbeInterval));
+    SetNextDecisionTime(0.0f, 0.0f);
+    ResetStuckDetection();
+}
+
+void UEnemyAIBrainComponent::RecordNormalRecoveryResult(bool bEscaped)
+{
+    if (bEscaped)
+    {
+        LastNormalEscapeTime = GetWorld()->GetTimeSeconds();
+        LastNormalEscapeOrigin = StuckRecoveryStart;
+    }
+    else
+    {
+        ++StuckRecoveryFailures;
+        if (!StuckRecoveryGoal.IsNearlyZero())
+        {
+            LastFailedRecoveryGoal = StuckRecoveryGoal;
+        }
+        if (TryStartForcedRecovery())
+        {
+            return;
+        }
+    }
+    FinishStuckRecovery(bEscaped);
+}
+
+bool UEnemyAIBrainComponent::TryStartForcedRecovery()
+{
+    if (!bUseForcedRecovery || StuckRecoveryFailures < FMath::Max(1, ForcedRecoveryFailureThreshold) ||
+        !CanRunMovementRecovery())
     {
         return false;
     }
 
-    FVector EscapeDirection =
-        BaseAwayDirection;
-
-    EscapeDirection.Z = 0.0f;
-
-    if (EscapeDirection.IsNearlyZero())
+    auto* Character = Cast<ACharacter>(OwnerPawn);
+    auto* Capsule = Character ? Character->GetCapsuleComponent() : nullptr;
+    if (UCollisionProfile::Get()->ReturnChannelNameFromContainerIndex(FishObstacleChannel) != TEXT("FishObstacle"))
     {
+        LogStuckRecovery(TEXT("Forced recovery unavailable: FishObstacle channel mismatch"));
+        return false;
+    }
+    if (!Capsule || Capsule->GetCollisionResponseToChannel(FishObstacleChannel) != ECR_Block)
+    {
+        LogStuckRecovery(TEXT("Forced recovery unavailable: Capsule must block FishObstacle"));
+        return false;
+    }
+    if (!FindForcedRecoverySafeLocation(ForcedRecoverySafeLocation))
+    {
+        LogStuckRecovery(TEXT("Forced recovery unavailable: no safe swim location"));
         return false;
     }
 
-    EscapeDirection.Normalize();
-
-    const FVector RandomDirection =
-        FVector(
-            FMath::FRandRange(-0.5f, 0.5f),
-            FMath::FRandRange(-0.5f, 0.5f),
-            0.0f
-        );
-
-    EscapeDirection =
-        (EscapeDirection + RandomDirection)
-        .GetSafeNormal();
-
-    const FVector CandidateLocation =
-        OwnerPawn->GetActorLocation()
-        + EscapeDirection
-        * StuckEscapeDistance;
-
-    FNavLocation ProjectedLocation;
-
-    const bool bProjected =
-        NavSys->ProjectPointToNavigation(
-            CandidateLocation,
-            ProjectedLocation
-        );
-
-    if (!bProjected)
-    {
-        return false;
-    }
-
-    SteeringTargetLocation =
-        ProjectedLocation.Location;
-
-    bHasSteeringTargetLocation = true;
-
+    ForcedRecoveryCapsule = Capsule;
+    SavedFishObstacleResponse = Capsule->GetCollisionResponseToChannel(FishObstacleChannel);
+    StuckRecoveryGoal = ForcedRecoverySafeLocation;
+    StuckRecoveryStart = OwnerPawn->GetActorLocation();
+    const float Now = GetWorld()->GetTimeSeconds();
+    ForcedRecoveryEndTime = Now + FMath::Clamp(ForcedRecoveryDuration, 0.1f, 3.0f);
+    NextRecoverySiteCheckTime = Now;
+    bForcedRecoveryTimedOut = false;
+    bForcedRecoveryActive = true;
+    Capsule->SetCollisionResponseToChannel(FishObstacleChannel, ECR_Ignore);
+    LogStuckRecovery(TEXT("Forced recovery started"));
     return true;
 }
 
+bool UEnemyAIBrainComponent::FindRecoveryFloor(const FVector& Location, float& OutFloorZ) const
+{
+    const auto* Character = Cast<ACharacter>(OwnerPawn);
+    const auto* Capsule = Character ? Character->GetCapsuleComponent() : nullptr;
+    if (!Capsule)
+    {
+        return false;
+    }
+
+    const FVector Center = Location + Capsule->GetComponentLocation() - OwnerPawn->GetActorLocation();
+    const float HalfHeight = Capsule->GetScaledCapsuleHalfHeight();
+    FCollisionResponseParams Responses(Capsule->GetCollisionResponseToChannels());
+    Responses.CollisionResponse.SetResponse(FishObstacleChannel, ECR_Block);
+    const FCollisionQueryParams Query(SCENE_QUERY_STAT(NPCRecoveryFloor), false, OwnerPawn);
+    FHitResult Floor;
+    if (!GetWorld()->LineTraceSingleByChannel(Floor, Center, Center - FVector::UpVector * (HalfHeight + 600.0f),
+        Capsule->GetCollisionObjectType(), Query, Responses) ||
+        !Floor.GetComponent() || Floor.GetComponent()->GetCollisionObjectType() == FishObstacleChannel ||
+        Floor.ImpactNormal.Z < 0.7 || (Floor.GetActor() && Floor.GetActor()->IsA<APawn>()))
+    {
+        return false;
+    }
+
+    OutFloorZ = Floor.ImpactPoint.Z;
+    return true;
+}
+
+bool UEnemyAIBrainComponent::IsRecoverySwimLocation(
+    const FVector& Location, ECollisionResponse FishObstacleResponse,
+    const TCHAR** OutFailure, bool bRequireSwimExits) const
+{
+    const auto Reject = [OutFailure](const TCHAR* Reason)
+    {
+        if (OutFailure)
+        {
+            *OutFailure = Reason;
+        }
+        return false;
+    };
+    const auto* Character = Cast<ACharacter>(OwnerPawn);
+    const auto* Capsule = Character ? Character->GetCapsuleComponent() : nullptr;
+    float FloorZ;
+    if (!Capsule || !FindRecoveryFloor(Location, FloorZ))
+    {
+        return Reject(TEXT("floor missing or unsuitable"));
+    }
+
+    const FVector Center = Location + Capsule->GetComponentLocation() - OwnerPawn->GetActorLocation();
+    const float Radius = Capsule->GetScaledCapsuleRadius();
+    const float HalfHeight = Capsule->GetScaledCapsuleHalfHeight();
+    const double FloorGap = Center.Z - HalfHeight - FloorZ;
+    if (FloorGap < -1.0 || FloorGap > FMath::Max(20.0f, HalfHeight * 0.25f))
+    {
+        return Reject(TEXT("capsule height above floor"));
+    }
+
+    const float ClearanceRadius = Radius + FMath::Max(5.0f, Radius * 0.15f);
+    const float ClearanceHalfHeight = FMath::Max(ClearanceRadius, HalfHeight);
+    // Keep the bottom of the expanded query above the floor.
+    const FVector ProbeCenter = Center + FVector::UpVector * (ClearanceHalfHeight - HalfHeight + 1.0f);
+    const auto Shape = FCollisionShape::MakeCapsule(ClearanceRadius, ClearanceHalfHeight);
+    const FCollisionQueryParams Query(SCENE_QUERY_STAT(NPCRecoverySwimSpace), false, OwnerPawn);
+    FCollisionResponseParams Responses(Capsule->GetCollisionResponseToChannels());
+    Responses.CollisionResponse.SetResponse(FishObstacleChannel, FishObstacleResponse);
+    if (GetWorld()->OverlapBlockingTestByChannel(Center, Capsule->GetComponentQuat(),
+        Capsule->GetCollisionObjectType(), Capsule->GetCollisionShape(), Query, Responses) ||
+        GetWorld()->OverlapBlockingTestByChannel(ProbeCenter, Capsule->GetComponentQuat(),
+        Capsule->GetCollisionObjectType(), Shape, Query, Responses))
+    {
+        return Reject(TEXT("capsule blocking overlap or clearance"));
+    }
+
+    if (!bRequireSwimExits)
+    {
+        return true;
+    }
+
+    const float SwimDistance = FMath::Max(100.0f, Radius * 2.0f);
+    const FVector Forward = OwnerPawn->GetActorForwardVector().GetSafeNormal2D();
+    int32 OpenDirections = 0;
+    for (const float Angle : {0.0f, 90.0f, -90.0f, 180.0f})
+    {
+        const FVector Direction = Forward.RotateAngleAxis(Angle, FVector::UpVector);
+        FHitResult Hit;
+        if (!GetWorld()->SweepSingleByChannel(Hit, ProbeCenter, ProbeCenter + Direction * SwimDistance,
+            Capsule->GetComponentQuat(), Capsule->GetCollisionObjectType(), Shape, Query, Responses) &&
+            ++OpenDirections >= 2)
+        {
+            return true;
+        }
+    }
+    return Reject(TEXT("fewer than two open swim directions"));
+}
+
+bool UEnemyAIBrainComponent::IsForcedRecoveryRouteClear(const FVector& Location) const
+{
+    const auto* Character = Cast<ACharacter>(OwnerPawn);
+    const auto* Capsule = Character ? Character->GetCapsuleComponent() : nullptr;
+    if (!Capsule)
+    {
+        return false;
+    }
+
+    const FVector Center = Capsule->GetComponentLocation();
+    const float Radius = Capsule->GetScaledCapsuleRadius();
+    const auto Shape = FCollisionShape::MakeCapsule(
+        Radius, FMath::Max(Radius, Capsule->GetScaledCapsuleHalfHeight() - 1.0f));
+    const FCollisionQueryParams Query(SCENE_QUERY_STAT(NPCForcedRecoveryRoute), false, OwnerPawn);
+    FCollisionResponseParams Responses(Capsule->GetCollisionResponseToChannels());
+    Responses.CollisionResponse.SetResponse(FishObstacleChannel, ECR_Ignore);
+    FHitResult Hit;
+    return !GetWorld()->SweepSingleByChannel(Hit, Center, Center + Location - OwnerPawn->GetActorLocation(),
+        Capsule->GetComponentQuat(), Capsule->GetCollisionObjectType(), Shape, Query, Responses);
+}
+
+bool UEnemyAIBrainComponent::FindForcedRecoverySafeLocation(FVector& OutLocation, FString* OutDiagnostics) const
+{
+    const auto* Character = Cast<ACharacter>(OwnerPawn);
+    const auto* Capsule = Character ? Character->GetCapsuleComponent() : nullptr;
+    auto* Nav = UNavigationSystemV1::GetCurrent(GetWorld());
+    if (!Capsule || !Nav)
+    {
+        if (OutDiagnostics)
+        {
+            *OutDiagnostics = Capsule ? TEXT("no navigation system") : TEXT("no movement capsule");
+        }
+        return false;
+    }
+
+    const FVector Origin = OwnerPawn->GetActorLocation();
+    const FVector Forward = OwnerPawn->GetActorForwardVector().GetSafeNormal2D();
+    const float Radius = Capsule->GetScaledCapsuleRadius();
+    const float HalfHeight = Capsule->GetScaledCapsuleHalfHeight();
+    const double CenterOffsetZ = Capsule->GetComponentLocation().Z - Origin.Z;
+    const FVector Extent(150.0, 150.0, HalfHeight + 100.0);
+    const float Angles[] = {135.0f, -135.0f, 180.0f, 90.0f, -90.0f, 45.0f, -45.0f, 0.0f,
+        22.5f, -22.5f, 67.5f, -67.5f, 112.5f, -112.5f, 157.5f, -157.5f};
+    TMap<FString, int32> Rejections;
+    const auto Reject = [&Rejections, OutDiagnostics](const TCHAR* Reason)
+    {
+        if (OutDiagnostics)
+        {
+            ++Rejections.FindOrAdd(Reason);
+        }
+        return false;
+    };
+    const auto IsUsable = [this, &Origin, Radius, &Reject](const FVector& Candidate)
+    {
+        const float Separation = FMath::Max(Radius * 2.0f, StuckRecoveryMoveDistance);
+        if (FVector::DistSquared2D(Candidate, Origin) < FMath::Square(Separation) ||
+            (LastFailedRecoveryGoal.IsSet() &&
+             FVector::DistSquared2D(Candidate, LastFailedRecoveryGoal.GetValue()) < FMath::Square(Separation)))
+        {
+            return Reject(TEXT("near stuck or failed location"));
+        }
+
+        const TCHAR* Failure = TEXT("swim site rejected");
+        if (!IsRecoverySwimLocation(Candidate, ECR_Block, &Failure))
+        {
+            return Reject(Failure);
+        }
+        return IsForcedRecoveryRouteClear(Candidate) || Reject(TEXT("route blocked"));
+    };
+
+    for (const float Scale : {0.5f, 1.0f, 1.5f, 2.0f})
+    {
+        const float Distance = FMath::Max(2.0f * Radius, StuckEscapeDistance * Scale);
+        const int32 AngleCount = Scale < 1.5f ? 8 : UE_ARRAY_COUNT(Angles);
+        for (int32 Index = 0; Index < AngleCount; ++Index)
+        {
+            const FVector Direction = Forward.RotateAngleAxis(Angles[Index], FVector::UpVector);
+            FNavLocation Projected;
+            if (!Nav->ProjectPointToNavigation(Origin + Direction * Distance, Projected, Extent))
+            {
+                Reject(TEXT("NavMesh projection failed"));
+                continue;
+            }
+
+            FVector Candidate(Projected.Location.X, Projected.Location.Y,
+                FMath::Max(Origin.Z, Projected.Location.Z + HalfHeight + 2.0 - CenterOffsetZ));
+            float FloorZ;
+            if (!FindRecoveryFloor(Candidate, FloorZ))
+            {
+                Reject(TEXT("floor missing or unsuitable"));
+                continue;
+            }
+
+            Candidate.Z = FloorZ + HalfHeight + 2.0 - CenterOffsetZ;
+            if (IsUsable(Candidate))
+            {
+                OutLocation = Candidate;
+                return true;
+            }
+        }
+    }
+
+    if (LastVerifiedSwimLocation.IsSet() && IsUsable(LastVerifiedSwimLocation.GetValue()))
+    {
+        OutLocation = LastVerifiedSwimLocation.GetValue();
+        return true;
+    }
+    if (OutDiagnostics)
+    {
+        TArray<FString> Parts;
+        for (const auto& Entry : Rejections)
+        {
+            Parts.Add(FString::Printf(TEXT("%s=%d"), *Entry.Key, Entry.Value));
+        }
+        Parts.Sort();
+        *OutDiagnostics = FString::Join(Parts, TEXT(", "));
+    }
+    return false;
+}
+
+void UEnemyAIBrainComponent::TickForcedRecovery()
+{
+    const float Now = GetWorld()->GetTimeSeconds();
+    const FVector Location = OwnerPawn->GetActorLocation();
+    const bool bTimedOut = Now >= ForcedRecoveryEndTime;
+    if (bTimedOut && !bForcedRecoveryTimedOut)
+    {
+        bForcedRecoveryTimedOut = true;
+        OwnerPawn->ConsumeMovementInputVector();
+        if (auto* Character = Cast<ACharacter>(OwnerPawn))
+        {
+            Character->GetCharacterMovement()->StopMovementImmediately();
+        }
+        LogStuckRecovery(TEXT("Forced recovery swim failed: checking safe relocation"));
+    }
+
+    if (Now >= NextRecoverySiteCheckTime)
+    {
+        NextRecoverySiteCheckTime = Now + (bTimedOut ? 0.5f : 0.1f);
+        if (FVector::Dist2D(Location, StuckRecoveryStart) >= FMath::Max(1.0f, StuckRecoveryMoveDistance) &&
+            IsRecoverySwimLocation(Location, SavedFishObstacleResponse))
+        {
+            FinishStuckRecovery(true);
+            return;
+        }
+
+        if (bTimedOut)
+        {
+            if ((!IsRecoverySwimLocation(ForcedRecoverySafeLocation, SavedFishObstacleResponse) ||
+                 !IsForcedRecoveryRouteClear(ForcedRecoverySafeLocation)) &&
+                !FindForcedRecoverySafeLocation(ForcedRecoverySafeLocation))
+            {
+                return;
+            }
+
+            if (OwnerPawn->SetActorLocation(ForcedRecoverySafeLocation, false, nullptr, ETeleportType::TeleportPhysics) &&
+                IsRecoverySwimLocation(OwnerPawn->GetActorLocation(), SavedFishObstacleResponse))
+            {
+                if (auto* Character = Cast<ACharacter>(OwnerPawn))
+                {
+                    Character->GetCharacterMovement()->StopMovementImmediately();
+                }
+                LogStuckRecovery(TEXT("Forced recovery ended by safe relocation"));
+                FinishStuckRecovery(true);
+                return;
+            }
+        }
+    }
+
+    if (bTimedOut)
+    {
+        return;
+    }
+
+    const FVector Direction = (ForcedRecoverySafeLocation - Location).GetSafeNormal2D();
+    OwnerPawn->AddMovementInput(Direction, FMath::Clamp(StuckRecoveryInputScale, 0.1f, 1.0f));
+}
+
+void UEnemyAIBrainComponent::ResetStuckWatchdog()
+{
+    WatchdogLocation.Reset();
+    WatchdogStationarySeconds = 0.0f;
+    WatchdogChargeStartedTime = -1.0f;
+}
+
+bool UEnemyAIBrainComponent::IsWatchdogRecoveryPointClear(
+    const FVector& Location, ECollisionResponse FishResponse, const TCHAR** OutFailure) const
+{
+    if (!IsRecoverySwimLocation(Location, FishResponse, OutFailure, false))
+    {
+        return false;
+    }
+
+    const auto* Capsule = CastChecked<ACharacter>(OwnerPawn)->GetCapsuleComponent();
+    const FVector Center = Location + Capsule->GetComponentLocation() - OwnerPawn->GetActorLocation();
+    const FCollisionQueryParams Query(SCENE_QUERY_STAT(NPCRecoveryPointOccupancy), false, OwnerPawn);
+    if (GetWorld()->OverlapAnyTestByObjectType(Center, Capsule->GetComponentQuat(),
+        FCollisionObjectQueryParams(ECC_Pawn), Capsule->GetCollisionShape(), Query))
+    {
+        *OutFailure = TEXT("occupied by another pawn");
+        return false;
+    }
+    return true;
+}
+
+bool UEnemyAIBrainComponent::FindWatchdogRecoveryPoint(FVector& OutLocation, FString& OutPointName) const
+{
+    TArray<AActor*> Points;
+    UGameplayStatics::GetAllActorsOfClassWithTag(this, ATargetPoint::StaticClass(), TEXT("NPCRecoveryPoint"), Points);
+    if (Points.IsEmpty())
+    {
+        UE_LOG(LogTemp, Warning, TEXT("[NPC Stuck] Watchdog %s: no Target Point tagged NPCRecoveryPoint"),
+            *GetNameSafe(OwnerPawn));
+        return false;
+    }
+
+    const auto* Capsule = CastChecked<ACharacter>(OwnerPawn)->GetCapsuleComponent();
+    if (!Capsule)
+    {
+        UE_LOG(LogTemp, Warning, TEXT("[NPC Stuck] Watchdog %s: no movement capsule for recovery point"),
+            *GetNameSafe(OwnerPawn));
+        return false;
+    }
+
+    const FVector Origin = OwnerPawn->GetActorLocation();
+    const double CenterOffsetZ = Capsule->GetComponentLocation().Z - Origin.Z;
+    const double HalfHeight = Capsule->GetScaledCapsuleHalfHeight();
+    const ECollisionResponse FishResponse = bForcedRecoveryActive ? SavedFishObstacleResponse : ECR_Block;
+    double BestDistance = TNumericLimits<double>::Max();
+    bool bFound = false;
+    for (const AActor* Point : Points)
+    {
+        FVector Candidate = Point->GetActorLocation();
+        // Start above the marker so Target Points placed directly on the floor also work.
+        Candidate.Z += HalfHeight + 10.0 - CenterOffsetZ;
+        float FloorZ;
+        const TCHAR* Failure = TEXT("floor missing or unsuitable");
+        if (FindRecoveryFloor(Candidate, FloorZ))
+        {
+            Candidate.Z = FloorZ + HalfHeight + 2.0 - CenterOffsetZ;
+            if (IsWatchdogRecoveryPointClear(Candidate, FishResponse, &Failure))
+            {
+                const double Distance = FVector::DistSquared2D(Candidate, Origin);
+                if (Distance < BestDistance)
+                {
+                    BestDistance = Distance;
+                    OutLocation = Candidate;
+                    OutPointName = Point->GetName();
+                    bFound = true;
+                }
+                continue;
+            }
+        }
+        UE_LOG(LogTemp, Log, TEXT("[NPC Stuck] Watchdog %s: recovery point %s rejected: %s"),
+            *GetNameSafe(OwnerPawn), *GetNameSafe(Point), Failure);
+    }
+    return bFound;
+}
+
+bool UEnemyAIBrainComponent::TickStuckWatchdog(float DeltaTime)
+{
+    if (StuckWatchdogSeconds <= 0.0f)
+    {
+        return false;
+    }
+
+    const float Now = GetWorld()->GetTimeSeconds();
+    const bool bCharging = AIAttackComponent && AIAttackComponent->IsCharging();
+    if (!bCharging)
+    {
+        WatchdogChargeStartedTime = -1.0f;
+    }
+    else if (WatchdogChargeStartedTime < 0.0f)
+    {
+        WatchdogChargeStartedTime = Now;
+    }
+
+    const FVector Location = OwnerPawn->GetActorLocation();
+    if (!WatchdogLocation.IsSet() || FVector::DistSquared2D(Location, WatchdogLocation.GetValue()) >= FMath::Square(40.0f))
+    {
+        WatchdogLocation = Location;
+        WatchdogStationarySeconds = 0.0f;
+        return false;
+    }
+
+    const bool bInRecovery = bRecoveringFromStuck || bForcedRecoveryActive;
+    const bool bInDash = bSpecialMovementActive || (AIAttackComponent && AIAttackComponent->IsAttacking());
+    if (!bInRecovery && !bInDash &&
+        ((CurrentMode == EEnemyAIMode::Wander &&
+          (Now < WatchdogWanderWaitUntil || (bWaitingForHook && !bHasSteeringTargetLocation &&
+            OwnerAIController->GetMoveStatus() != EPathFollowingStatus::Moving))) ||
+         (CurrentMode == EEnemyAIMode::GoToHook && IsNearHook())))
+    {
+        // A new wander decision must still get a chance to walk after the wait.
+        return false;
+    }
+
+    if (bCharging && Now - WatchdogChargeStartedTime <= FMath::Max(0.0f, AIAttackComponent->ChargeTime) + 0.25f)
+    {
+        return false;
+    }
+
+    WatchdogStationarySeconds += DeltaTime;
+    const float RecoveryDeadline = bForcedRecoveryActive ? ForcedRecoveryEndTime : StuckRecoveryEndTime;
+    if (WatchdogStationarySeconds < StuckWatchdogSeconds || Now < NextWatchdogAttemptTime ||
+        (bInRecovery && Now < RecoveryDeadline))
+    {
+        return false;
+    }
+
+    NextWatchdogAttemptTime = Now + 2.0f;
+    auto* Character = CastChecked<ACharacter>(OwnerPawn);
+    auto* Movement = Character->GetCharacterMovement();
+    const FVector Velocity = OwnerPawn->GetVelocity();
+    UE_LOG(LogTemp, Warning, TEXT("[NPC Stuck] Watchdog %s Location=%s Velocity=%s Mode=%d MovementMode=%d CustomMode=%d Suspended=%d Recovering=%d Forced=%d Special=%d Charging=%d Attacking=%d WaitingForHook=%d Steering=%d Intent=%d PathStatus=%d Seconds=%.1f"),
+        *GetNameSafe(OwnerPawn), *Location.ToCompactString(), *Velocity.ToCompactString(),
+        static_cast<int32>(CurrentMode), static_cast<int32>(Movement->MovementMode),
+        Movement->CustomMovementMode, bMovementRecoverySuspended, bRecoveringFromStuck, bForcedRecoveryActive,
+        bSpecialMovementActive, bCharging, AIAttackComponent && AIAttackComponent->IsAttacking(),
+        bWaitingForHook, bHasSteeringTargetLocation, bSteeringMovementRequested,
+        static_cast<int32>(OwnerAIController->GetMoveStatus()), WatchdogStationarySeconds);
+
+    FVector Destination;
+    FString Diagnostics;
+    FString PointName;
+    const bool bUseRecoveryPoint = !FindForcedRecoverySafeLocation(Destination, &Diagnostics);
+    if (bUseRecoveryPoint)
+    {
+        UE_LOG(LogTemp, Warning, TEXT("[NPC Stuck] Watchdog %s: no verified swim location (%s)"),
+            *GetNameSafe(OwnerPawn), *Diagnostics);
+        if (!FindWatchdogRecoveryPoint(Destination, PointName))
+        {
+            return false;
+        }
+    }
+
+    // Keep the existing Blueprint pickup and goal guards active through relocation and collision restore.
+    TGuardValue<bool> Relocating(bWatchdogRelocating, true);
+    OwnerAIController->StopMovement();
+    if (AIAttackComponent)
+    {
+        AIAttackComponent->StopDashForRecovery();
+    }
+    if (bSpecialMovementActive && Character->Implements<UAITunaDashInterface>())
+    {
+        IAITunaDashInterface::Execute_StopAITunaDash(Character);
+    }
+    SetSpecialMovementActive(false);
+    OwnerPawn->ConsumeMovementInputVector();
+    Movement->StopMovementImmediately();
+
+    const ECollisionResponse FishResponse = bForcedRecoveryActive ? SavedFishObstacleResponse : ECR_Block;
+    const TCHAR* Failure = TEXT("destination no longer safe");
+    const bool bDestinationClear = CanRunMovementRecovery() && (bUseRecoveryPoint
+        ? IsWatchdogRecoveryPointClear(Destination, FishResponse, &Failure)
+        : IsRecoverySwimLocation(Destination, FishResponse, &Failure) && IsForcedRecoveryRouteClear(Destination));
+    if (!bDestinationClear ||
+        !OwnerPawn->SetActorLocation(Destination, false, nullptr, ETeleportType::TeleportPhysics))
+    {
+        UE_LOG(LogTemp, Warning, TEXT("[NPC Stuck] Watchdog %s: safe relocation failed (%s): %s"),
+            *GetNameSafe(OwnerPawn), *PointName, bDestinationClear ? TEXT("SetActorLocation failed") : Failure);
+        return false;
+    }
+
+    bHasSteeringTargetLocation = false;
+    bSteeringMovementRequested = false;
+    FinishStuckRecovery(true);
+    StuckRecoveryFailures = 0;
+    LastVerifiedSwimLocation = OwnerPawn->GetActorLocation();
+    ResetStuckWatchdog();
+    UE_LOG(LogTemp, Log, TEXT("[NPC Stuck] Watchdog %s relocated to %s via %s"),
+        *GetNameSafe(OwnerPawn), *Destination.ToCompactString(),
+        bUseRecoveryPoint ? *PointName : TEXT("local swim location"));
+    return true;
+}
+
+void UEnemyAIBrainComponent::RestoreForcedRecoveryCollision()
+{
+    if (bForcedRecoveryActive)
+    {
+        // Keep the Blueprint guard active while overlap state is refreshed.
+        if (auto* Capsule = ForcedRecoveryCapsule.Get())
+        {
+            Capsule->SetCollisionResponseToChannel(FishObstacleChannel, SavedFishObstacleResponse);
+        }
+        ForcedRecoveryCapsule.Reset();
+        bForcedRecoveryActive = false;
+    }
+}
+
+bool UEnemyAIBrainComponent::SweepSwimDirection(
+    const FVector& Direction, float Distance, FHitResult& Hit) const
+{
+    const ACharacter* Character = Cast<ACharacter>(OwnerPawn);
+    const UCapsuleComponent* Capsule = Character ? Character->GetCapsuleComponent() : nullptr;
+    if (!Capsule || Direction.IsNearlyZero())
+    {
+        return false;
+    }
+
+    const float Margin = FMath::Max(0.0f, ObstacleClearance);
+    const float Radius = Capsule->GetScaledCapsuleRadius() + Margin;
+    // Expand horizontally without making a grounded capsule penetrate the floor.
+    const float HalfHeight = FMath::Max(Radius, Capsule->GetScaledCapsuleHalfHeight() - 1.0f);
+    const FVector Start = Capsule->GetComponentLocation();
+    FCollisionQueryParams Query(SCENE_QUERY_STAT(NPCObstacleAvoidance), false, OwnerPawn);
+    const FCollisionResponseParams Responses(Capsule->GetCollisionResponseToChannels());
+    return GetWorld()->SweepSingleByChannel(Hit, Start, Start + Direction * FMath::Max(1.0f, Distance),
+        Capsule->GetComponentQuat(), Capsule->GetCollisionObjectType(),
+        FCollisionShape::MakeCapsule(Radius, HalfHeight), Query, Responses);
+}
+
+FVector UEnemyAIBrainComponent::ChooseSwimDirection(
+    const FVector& Preferred, float Distance)
+{
+    const float Now = GetWorld()->GetTimeSeconds();
+    const auto IsClear = [this, Distance](const FVector& Direction)
+    {
+        FHitResult Hit;
+        return !SweepSwimDirection(Direction, Distance, Hit);
+    };
+
+    if (Now < HoldObstacleDirectionUntil && !CachedSwimDirection.IsNearlyZero() &&
+        FVector::DotProduct(CachedSwimDirection, Preferred) > 0.0f && IsClear(CachedSwimDirection))
+    {
+        return CachedSwimDirection;
+    }
+    if (IsClear(Preferred))
+    {
+        HoldObstacleDirectionUntil = 0.0f;
+        return Preferred;
+    }
+
+    const float Angle = FMath::Clamp(ObstacleAvoidanceAngle, 5.0f, 85.0f);
+    const float Angles[] = {Angle, -Angle, 2.0f * Angle, -2.0f * Angle, 180.0f};
+    for (float Yaw : Angles)
+    {
+        if (FMath::Abs(Yaw) >= 180.0f)
+        {
+            continue;
+        }
+        const FVector Candidate = Preferred.RotateAngleAxis(Yaw, FVector::UpVector);
+        if (IsClear(Candidate))
+        {
+            HoldObstacleDirectionUntil = Now + FMath::Max(0.0f, ObstacleDirectionHoldTime);
+            return Candidate;
+        }
+    }
+    return FVector::ZeroVector;
+}
+
+void UEnemyAIBrainComponent::UpdateObstacleAvoidance(
+    const FVector& Preferred, float Distance)
+{
+    const auto* Character = Cast<ACharacter>(OwnerPawn);
+    const auto* Capsule = Character ? Character->GetCapsuleComponent() : nullptr;
+    if (!Capsule)
+    {
+        CachedSwimDirection = Preferred;
+        bUsingAvoidanceDirection = false;
+        bForwardProbeBlocked = false;
+        return;
+    }
+    const FVector2D CapsuleSize(Capsule->GetScaledCapsuleRadius(), Capsule->GetScaledCapsuleHalfHeight());
+    const float Now = GetWorld()->GetTimeSeconds();
+    if (Now < NextObstacleProbeTime &&
+        (LastProbeCapsuleSize.IsNearlyZero() || CapsuleSize.Equals(LastProbeCapsuleSize)))
+    {
+        return;
+    }
+
+    LastProbeCapsuleSize = CapsuleSize;
+    const float Interval = FMath::Max(0.03f, ObstacleProbeInterval);
+    NextObstacleProbeTime = Now + Interval * FMath::FRandRange(0.9f, 1.1f);
+    // Cover at least one probe interval at the current swim speed.
+    const float SwimSpeed = OwnerPawn->GetVelocity().Size2D();
+    const float Probe = FMath::Min(FMath::Max(1.0f, Distance),
+        FMath::Max(ObstacleProbeDistance, SwimSpeed * Interval * 1.1f));
+    CachedSwimDirection = ChooseSwimDirection(Preferred, Probe);
+    bUsingAvoidanceDirection = !CachedSwimDirection.Equals(Preferred, 0.01f);
+    const FVector Forward = OwnerPawn->GetActorForwardVector().GetSafeNormal2D();
+    FHitResult ForwardHit;
+    bForwardProbeBlocked = !Forward.Equals(Preferred, 0.01f) && SweepSwimDirection(Forward, Probe, ForwardHit);
+}
 
 // =========================================================
 // Flee
@@ -3386,7 +4146,7 @@ bool UEnemyAIBrainComponent::MoveByARuleToLocation(
     const FVector& GoalLocation
 )
 {
-    if (!OwnerPawn || !OwnerAIController)
+    if (!OwnerPawn || !OwnerAIController || bRecoveringFromStuck || bMovementRecoverySuspended)
     {
         return false;
     }
@@ -3425,11 +4185,13 @@ bool UEnemyAIBrainComponent::MoveByARuleToLocation(
         return true;
     }
 
-    OwnerAIController->MoveToLocation(
-        ProjectedLocation.Location,
-        AcceptanceRadius
-    );
-
+    bHasSteeringTargetLocation = false;
+    const auto Result = OwnerAIController->MoveToLocation(ProjectedLocation.Location, AcceptanceRadius);
+    if (Result == EPathFollowingRequestResult::Failed)
+    {
+        SteeringTargetLocation = ProjectedLocation.Location;
+        bHasSteeringTargetLocation = true;
+    }
     return true;
 }
 
@@ -3439,7 +4201,7 @@ bool UEnemyAIBrainComponent::MoveForwardOnlyToLocation(
     float DeltaTime
 )
 {
-    if (!OwnerPawn)
+    if (!OwnerPawn || bRecoveringFromStuck || bMovementRecoverySuspended)
     {
         return false;
     }
@@ -3457,8 +4219,24 @@ bool UEnemyAIBrainComponent::MoveForwardOnlyToLocation(
         return false;
     }
 
-    const FVector DesiredDirection =
-        ToGoal.GetSafeNormal();
+    const bool bOnlyAiming = CurrentMode == EEnemyAIMode::Attack &&
+        bAimBeforeAttack && IsTargetFishValid() && IsNearAttackTarget() && !IsTargetInAttackAngle();
+    bSteeringMovementRequested = !bOnlyAiming;
+
+    FVector DesiredDirection = ToGoal.GetSafeNormal();
+    if (bUseObstacleAvoidance)
+    {
+        UpdateObstacleAvoidance(DesiredDirection, ToGoal.Size2D());
+        if (CachedSwimDirection.IsNearlyZero() && bUsingAvoidanceDirection)
+        {
+            bSteeringMovementRequested = true;
+            return false;
+        }
+        if (bUsingAvoidanceDirection && !CachedSwimDirection.IsNearlyZero())
+        {
+            DesiredDirection = CachedSwimDirection;
+        }
+    }
 
     const FRotator DesiredRotation =
         DesiredDirection.Rotation();
@@ -3512,6 +4290,13 @@ bool UEnemyAIBrainComponent::MoveForwardOnlyToLocation(
     )
     {
         MoveScale = AttackAimMoveScale;
+    }
+
+    if (bUseObstacleAvoidance && (bForwardProbeBlocked || (bUsingAvoidanceDirection &&
+        FMath::Abs(FMath::FindDeltaAngleDegrees(NewRotation.Yaw, DesiredRotation.Yaw)) > 15.0f)))
+    {
+        bSteeringMovementRequested = true;
+        return true;
     }
 
     OwnerPawn->AddMovementInput(
@@ -4065,7 +4850,7 @@ bool UEnemyAIBrainComponent::StartExistingDashInDirection(
     }
 
 
-    if (AIAttackComponent->IsAttacking())
+    if (IsDashBlockedForRecovery() || AIAttackComponent->IsAttacking())
     {
         return false;
     }
