@@ -81,6 +81,8 @@ public:
     UFUNCTION(BlueprintCallable, Category="AI|Attack")
     void CancelDashAttack();
 
+    void StopDashForRecovery();
+
 
     // =========================================================
     // 状態取得
@@ -96,6 +98,12 @@ public:
 
     UFUNCTION(BlueprintCallable, BlueprintPure, Category="AI|Attack")
     bool IsDashing() const;
+
+    UFUNCTION(BlueprintPure, Category="AI|Attack")
+    bool IsTunaDashActive() const;
+
+    UFUNCTION(BlueprintCallable, Category="AI|Attack")
+    void NotifyTunaDashEnded();
 
 
     // =========================================================
@@ -120,14 +128,14 @@ public:
     /**
      * チャージ時間。
      */
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Attack")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Attack", meta=(ToolTip="ダッシュ解放までのチャージ時間（秒）。大きいほど解放が遅くなります。"))
     float ChargeTime = 0.5f;
 
 
     /**
      * 突進時間。
      */
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Attack")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Attack", meta=(ToolTip="瞬間ダッシュの継続時間（秒）。大きいほど終了処理が遅くなります。"))
     float DashDuration = 0.4f;
 
 
@@ -138,21 +146,21 @@ public:
     /**
      * LaunchCharacterに渡す突進の強さ。
      */
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Attack")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Attack", meta=(ToolTip="LaunchCharacterに渡す突進速度（cm/s）。大きいほど瞬間突進が速くなります。"))
     float DashPower = 2500.0f;
 
 
     /**
      * 突進中のMaxWalkSpeed。
      */
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Attack")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Attack", meta=(ToolTip="瞬間ダッシュ中に設定するMaxWalkSpeed（cm/s）。LaunchCharacterの速度はDashPowerで指定します。"))
     float DashMoveSpeed = 3000.0f;
 
 
     /**
      * 突進終了後に戻す通常MaxWalkSpeed。
      */
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Attack")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Attack", meta=(ToolTip="瞬間ダッシュ終了時などに設定するMaxWalkSpeed（cm/s）。大きいほど復帰後の速度上限が高くなります。"))
     float NormalMoveSpeed = 600.0f;
 
 
@@ -162,7 +170,7 @@ public:
      * 今回の調整では基本false推奨。
      * trueだと、真後ろの敵にも攻撃直前で急に向き直る。
      */
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Attack")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Attack", meta=(ToolTip="瞬間ダッシュの解放時に計算した方向へActorの向きを設定します。"))
     bool bFaceTargetBeforeDash = false;
 
 
@@ -171,7 +179,7 @@ public:
      *
      * 今回の調整では基本false推奨。
      */
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Attack")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Attack", meta=(ToolTip="解放時にActorを向ける設定が有効な場合、Controllerの向きも合わせます。"))
     bool bSetControllerRotationBeforeDash = false;
 
 
@@ -182,28 +190,28 @@ public:
      * この設定をtrueにするとプレイヤーと同じように
      * 「今向いている方向へ突進」できる。
      */
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Attack")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Attack", meta=(ToolTip="現在の正面方向を突進方向に使います。有効なら対象なしの方向指定ダッシュも利用できます。"))
     bool bUseCurrentForwardForDash = true;
 
 
     /**
      * trueなら、突進開始前にAIControllerの移動を止める。
      */
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Attack")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Attack", meta=(ToolTip="瞬間ダッシュ直前にControllerの既存移動命令を停止します。"))
     bool bStopAIMovementBeforeDash = true;
 
 
     /**
      * trueなら、突進終了時にVelocityを止める。
      */
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Attack")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Attack", meta=(ToolTip="瞬間ダッシュの終了・キャンセル処理で速度をゼロにする設定です。"))
     bool bStopVelocityOnFinish = true;
 
 
     /**
      * trueなら、突進終了時にAIControllerのMoveToを止める。
      */
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Attack")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Attack", meta=(ToolTip="瞬間ダッシュの終了・キャンセル処理でControllerの移動命令を停止します。"))
     bool bStopAIMovementOnFinish = true;
 
 
@@ -214,7 +222,7 @@ public:
      * 現在はBrainComponent側のNotifyAttackHit / ReturnFromAttackで
      * モード管理するならfalse推奨。
      */
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Attack")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Attack", meta=(ToolTip="瞬間ダッシュの時間終了時にBrainへWanderへの遷移を要求します。"))
     bool bReturnToWanderOnFinish = false;
 
 
@@ -227,21 +235,21 @@ public:
      *
      * BP_Enemy内のAttackSphereなどの名前に合わせる。
      */
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|AttackCollision")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|AttackCollision", meta=(ToolTip="突進判定に使用するPrimitiveComponentの名前です。BP上のコンポーネント名と一致させます。"))
     FName AttackCollisionComponentName = "AttackSphere";
 
 
     /**
      * BeginPlayで攻撃判定をOFFにする。
      */
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|AttackCollision")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|AttackCollision", meta=(ToolTip="BeginPlay時に攻撃用コンポーネントの衝突・Overlapを無効化します。"))
     bool bDisableAttackCollisionOnBeginPlay = true;
 
 
     /**
      * trueなら、突進中だけAttackSphereをONにする。
      */
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|AttackCollision")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|AttackCollision", meta=(ToolTip="突進中の攻撃判定用の設定です。現行C++は値を参照せず、瞬間突進の解放時に判定を有効化します。"))
     bool bUseAttackCollisionDuringDash = true;
 
 
@@ -252,14 +260,14 @@ public:
     /**
      * 最大攻撃力。
      */
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Damage")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Damage", meta=(ToolTip="瞬間ダッシュのダメージ計算に使う最大攻撃力。大きいほど計算されるダメージが増えます。"))
     float MaximumAttackPower = 30.0f;
 
 
     /**
      * ダメージ計算上の最大突進速度。
      */
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Damage")
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Damage", meta=(ToolTip="瞬間ダッシュのダメージ率計算に使う基準速度（cm/s）。移動速度にはDashPowerとDashMoveSpeedを使用します。"))
     float MaxDashSpeed = 3000.0f;
 
 
@@ -312,6 +320,9 @@ private:
     bool bIsCharging = false;
 
     bool bIsDashing = false;
+    bool bChargingTunaDash = false;
+    bool bTunaChargeHasTarget = false;
+    bool bIsTunaDashActive = false;
 
 
     FTimerHandle ChargeTimerHandle;
@@ -329,6 +340,9 @@ private:
      * チャージ完了後に突進を開始する。
      */
     void ReleaseDashAttack();
+    void ReleaseTunaDash();
+    void ClearDashAttackState();
+    bool IsWallStunned() const;
 
 
     /**
