@@ -9,6 +9,14 @@
 #include "GameFramework/CharacterMovementComponent.h"
 #include "TimerManager.h"
 
+namespace
+{
+bool IsDashMovementEnabled(const ACharacter* Character)
+{
+    const auto* Movement = Character ? Character->GetCharacterMovement() : nullptr;
+    return Movement && Movement->MovementMode != MOVE_None;
+}
+}
 
 UEnemyAIAttackComponent::UEnemyAIAttackComponent()
 {
@@ -57,7 +65,7 @@ bool UEnemyAIAttackComponent::StartDashAttack(
     }
 
 
-    if (!OwnerCharacter)
+    if (!IsDashMovementEnabled(OwnerCharacter))
     {
         return false;
     }
@@ -341,7 +349,7 @@ void UEnemyAIAttackComponent::ReleaseDashAttack()
     }
 
 
-    if (!OwnerCharacter)
+    if (!IsDashMovementEnabled(OwnerCharacter))
     {
         CancelDashAttack();
         return;
