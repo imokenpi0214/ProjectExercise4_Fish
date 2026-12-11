@@ -10,6 +10,8 @@ class AAIController;
 class UCharacterMovementComponent;
 class UPrimitiveComponent;
 
+DECLARE_DYNAMIC_MULTICAST_DELEGATE(FOnAINormalDashReleased);
+
 
 /**
  * 敵AIの突進攻撃を担当するコンポーネント。
@@ -44,6 +46,9 @@ class PROJECT4_FISH_API UEnemyAIAttackComponent : public UActorComponent
 public:
 
     UEnemyAIAttackComponent();
+
+    UPROPERTY(BlueprintAssignable, Category="AI|Attack", meta=(ToolTip="NPCの通常ダッシュがチャージ解放から成立したとき、サーバーで一回通知します。タコの墨やホタルイカの発光につなげられます。"))
+    FOnAINormalDashReleased OnNormalDashReleased;
 
 
 protected:

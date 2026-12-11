@@ -526,6 +526,10 @@ void UEnemyAIAttackComponent::ReleaseDashAttack()
                 false
             );
     }
+    if (bIsDashing)
+    {
+        OnNormalDashReleased.Broadcast();
+    }
 }
 
 

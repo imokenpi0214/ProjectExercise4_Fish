@@ -2451,22 +2451,205 @@ void UEnemyAIBrainComponent::ReturnFromAttack()
 }
 
 
-void UEnemyAIBrainComponent::TryChangeFishOnAttackMode()
+ENPCFishPurchasePurpose UEnemyAIBrainComponent::UpdateFishPurchasePurpose(float CurrentHP, float MaxHP)
 {
-    const float Chance =
-        (AILevel == EEnemyAILevel::Strong)
-        ? StrongFishChangeChance
-        : WeakFishChangeChance;
-
-    if (!TryChance(Chance))
+    if (!GetOwner() || !GetOwner()->HasAuthority())
     {
-        return;
+        return ENPCFishPurchasePurpose::None;
+    }
+    if (!FMath::IsFinite(CurrentHP) || !FMath::IsFinite(MaxHP) || CurrentHP <= 0.0f || MaxHP <= 0.0f)
+    {
+        FishPurchaseHPBand = INDEX_NONE;
+        CurrentFishPurchasePurpose = ENPCFishPurchasePurpose::None;
+        return CurrentFishPurchasePurpose;
     }
 
-    /*
-     * TODO:
-     * ここでBP_PlayerBase側の魚種変更処理を呼ぶ。
-     */
+    const float HPRatio = FMath::Clamp(CurrentHP / MaxHP, 0.0f, 1.0f);
+    const float LowThreshold = FMath::Clamp(FishPurchaseLowHPThreshold, 0.0f, 1.0f);
+    const float HighThreshold = FMath::Clamp(FishPurchaseHighHPThreshold, LowThreshold, 1.0f);
+    const int32 Band = HPRatio < LowThreshold ? 0 : (HPRatio < HighThreshold ? 1 : 2);
+    if (Band != FishPurchaseHPBand)
+    {
+        FishPurchaseHPBand = Band;
+        const FVector& Weights = Band == 0 ? LowHPPurchaseWeights : (Band == 1 ? MidHPPurchaseWeights : HighHPPurchaseWeights);
+        const double Evasion = FMath::Max(0.0, Weights.X);
+        const double Disruption = FMath::Max(0.0, Weights.Y);
+        const double Domination = FMath::Max(0.0, Weights.Z);
+        const double Total = Evasion + Disruption + Domination;
+        const double Roll = FMath::FRand() * Total;
+        CurrentFishPurchasePurpose = ENPCFishPurchasePurpose::Disruption;
+        if (Roll < Evasion)
+        {
+            CurrentFishPurchasePurpose = ENPCFishPurchasePurpose::Evasion;
+        }
+        else if (Domination > 0.0 && Roll >= Evasion + Disruption)
+        {
+            CurrentFishPurchasePurpose = ENPCFishPurchasePurpose::Domination;
+        }
+    }
+    return CurrentFishPurchasePurpose;
+}
+
+ENPCFishPurchasePurpose UEnemyAIBrainComponent::SaveGoalPurchasePurpose(float CurrentHP, float MaxHP)
+{
+    if (!GetOwner() || !GetOwner()->HasAuthority())
+    {
+        return ENPCFishPurchasePurpose::None;
+    }
+
+    SavedGoalPurchasePurpose = UpdateFishPurchasePurpose(CurrentHP, MaxHP);
+    return SavedGoalPurchasePurpose;
+}
+
+ENPCFishPurchasePurpose UEnemyAIBrainComponent::GetSavedGoalPurchasePurpose() const
+{
+    return SavedGoalPurchasePurpose;
+}
+
+void UEnemyAIBrainComponent::ClearSavedGoalPurchasePurpose()
+{
+    if (GetOwner() && GetOwner()->HasAuthority())
+    {
+        SavedGoalPurchasePurpose = ENPCFishPurchasePurpose::None;
+    }
+}
+
+ENPCFishPurchaseCategory UEnemyAIBrainComponent::SelectFishPurchaseCategory(ENPCFishPurchasePurpose Purpose) const
+{
+    if (!GetOwner() || !GetOwner()->HasAuthority())
+    {
+        return ENPCFishPurchaseCategory::None;
+    }
+
+    switch (Purpose)
+    {
+    case ENPCFishPurchasePurpose::Evasion:
+        if (FMath::FRand() < FMath::Clamp(EvasionSpeedChance, 0.0f, 1.0f))
+        {
+            return ENPCFishPurchaseCategory::Speed;
+        }
+        return FMath::FRand() < FMath::Clamp(EvasionOtherPowerChance, 0.0f, 1.0f)
+            ? ENPCFishPurchaseCategory::Power : ENPCFishPurchaseCategory::Disruption;
+    case ENPCFishPurchasePurpose::Disruption:
+        return ENPCFishPurchaseCategory::Disruption;
+    case ENPCFishPurchasePurpose::Domination:
+        return ENPCFishPurchaseCategory::Power;
+    default:
+        return ENPCFishPurchaseCategory::None;
+    }
+}
+
+bool UEnemyAIBrainComponent::CanChooseNPCFish(bool bAfterGoal) const
+{
+    const AActor* Owner = GetOwner();
+    const auto* Character = Cast<ACharacter>(Owner);
+    if (!Character || !Owner->HasAuthority() || !Cast<AAIController>(Character->GetController()) ||
+        Character->GetAttachParentActor() || Character->GetCharacterMovement()->MovementMode == MOVE_None ||
+        (!bAfterGoal && bMovementRecoverySuspended) || bRecoveringFromStuck ||
+        IsForcedRecoveryActive() || bSpecialMovementActive ||
+        (AIAttackComponent && (AIAttackComponent->IsAttacking() || AIAttackComponent->IsTunaDashActive())))
+    {
+        return false;
+    }
+
+    const auto* WallBounce = Owner->FindComponentByClass<UDashWallBounceComponent>();
+    return !WallBounce || !WallBounce->IsWallStunned();
+}
+
+ENPCFishPurchaseDecision UEnemyAIBrainComponent::ChooseNPCFish(
+    const TArray<FNPCFishPurchaseCandidate>& Candidates, FName CurrentFish, FName SharkFish,
+    int32 Pay, float CurrentHP, float MaxHP, bool bAfterGoal, FName& SelectedFish)
+{
+    SelectedFish = NAME_None;
+    const ENPCFishPurchasePurpose GoalPurpose = SavedGoalPurchasePurpose;
+    if (bAfterGoal)
+    {
+        ClearSavedGoalPurchasePurpose();
+    }
+    if (!CanChooseNPCFish(bAfterGoal) || CurrentFish.IsNone() ||
+        !FMath::IsFinite(CurrentHP) || !FMath::IsFinite(MaxHP) || CurrentHP <= 0.0f || MaxHP <= 0.0f)
+    {
+        return ENPCFishPurchaseDecision::Skip;
+    }
+
+    const ENPCFishPurchasePurpose Purpose = bAfterGoal
+        ? GoalPurpose : UpdateFishPurchasePurpose(CurrentHP, MaxHP);
+    const ENPCFishPurchaseCategory Category = SelectFishPurchaseCategory(Purpose);
+    if (Category == ENPCFishPurchaseCategory::None)
+    {
+        return ENPCFishPurchaseDecision::Skip;
+    }
+
+    TArray<FName> Owned;
+    TArray<FName> Affordable;
+    const FNPCFishPurchaseCandidate* Shark = nullptr;
+    for (const FNPCFishPurchaseCandidate& Candidate : Candidates)
+    {
+        if (Candidate.Category != Category || Candidate.FishId.IsNone() || Candidate.Price < 0)
+        {
+            continue;
+        }
+        if (Candidate.FishId == SharkFish)
+        {
+            Shark = &Candidate;
+        }
+        if (Candidate.FishId == CurrentFish)
+        {
+            continue;
+        }
+        if (Candidate.bOwned)
+        {
+            Owned.AddUnique(Candidate.FishId);
+        }
+        else if (bAfterGoal && Candidate.Price <= Pay)
+        {
+            Affordable.AddUnique(Candidate.FishId);
+        }
+    }
+
+    if (bAfterGoal && Purpose == ENPCFishPurchasePurpose::Domination)
+    {
+        if (Shark && !Shark->bOwned && SharkFish != CurrentFish && Shark->Price <= Pay)
+        {
+            SelectedFish = SharkFish;
+            return ENPCFishPurchaseDecision::Purchase;
+        }
+        if (!Shark)
+        {
+            Affordable.Reset();
+        }
+        else if (!Shark->bOwned && SharkFish != CurrentFish && !Affordable.IsEmpty() &&
+            FMath::FRand() < FMath::Clamp(DominationSavePayChance, 0.0f, 1.0f))
+        {
+            Affordable.Reset();
+            if (Owned.IsEmpty())
+            {
+                return ENPCFishPurchaseDecision::SavePay;
+            }
+        }
+    }
+
+    if (!Affordable.IsEmpty() && (Owned.IsEmpty() ||
+        FMath::FRand() < FMath::Clamp(NewPurchaseChance, 0.0f, 1.0f)))
+    {
+        SelectedFish = Affordable[FMath::RandHelper(Affordable.Num())];
+        return ENPCFishPurchaseDecision::Purchase;
+    }
+    if (!Owned.IsEmpty())
+    {
+        SelectedFish = Owned[FMath::RandHelper(Owned.Num())];
+        return ENPCFishPurchaseDecision::EquipOwned;
+    }
+    return ENPCFishPurchaseDecision::Skip;
+}
+
+void UEnemyAIBrainComponent::TryChangeFishOnAttackMode()
+{
+    const float Chance = AILevel == EEnemyAILevel::Strong ? StrongFishChangeChance : WeakFishChangeChance;
+    if (CanChooseNPCFish(false) && TryChance(Chance))
+    {
+        OnOwnedFishSwitchRequested.Broadcast();
+    }
 }
 
 

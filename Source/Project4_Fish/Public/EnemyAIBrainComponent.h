@@ -6,6 +6,53 @@
 #include "EnemyAIBrainComponent.generated.h"
 
 
+UENUM(BlueprintType, meta=(ToolTip="NPCのHPに応じた魚種購入・切替の目的です。"))
+enum class ENPCFishPurchasePurpose : uint8
+{
+    None UMETA(DisplayName="未確定", ToolTip="有効な購入目的がありません。"),
+    Evasion UMETA(DisplayName="回避", ToolTip="スピード系を優先します。"),
+    Disruption UMETA(DisplayName="妨害", ToolTip="妨害系を優先します。"),
+    Domination UMETA(DisplayName="蹂躙", ToolTip="パワー系を優先します。")
+};
+
+UENUM(BlueprintType, meta=(ToolTip="NPCが購入や切替の候補を探す魚種カテゴリです。"))
+enum class ENPCFishPurchaseCategory : uint8
+{
+    None UMETA(DisplayName="候補なし", ToolTip="今回のカテゴリ選択を行いません。"),
+    Speed UMETA(DisplayName="スピード", ToolTip="スピード系を候補にします。"),
+    Disruption UMETA(DisplayName="妨害", ToolTip="妨害系を候補にします。"),
+    Power UMETA(DisplayName="パワー", ToolTip="パワー系を候補にします。")
+};
+
+UENUM(BlueprintType, meta=(ToolTip="NPCの魚種選択の結果です。"))
+enum class ENPCFishPurchaseDecision : uint8
+{
+    Skip UMETA(DisplayName="見送り", ToolTip="対象となる魚種を変更しません。"),
+    EquipOwned UMETA(DisplayName="無料切替", ToolTip="購入済み魚種へ無料で切り替えます。"),
+    Purchase UMETA(DisplayName="新規購入", ToolTip="選んだ魚種の購入と切替を試します。"),
+    SavePay UMETA(DisplayName="貯金", ToolTip="新規購入を見送りPayを温存します。")
+};
+
+USTRUCT(BlueprintType, meta=(ToolTip="BlueprintがDataTableと所有一覧から組み立てるNPCの魚種候補です。"))
+struct FNPCFishPurchaseCandidate
+{
+    GENERATED_BODY()
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Fish Purchase", meta=(ToolTip="魚種を一意に識別するDataTableの行名です。現在魚種やサメの指定も同じ形式にします。"))
+    FName FishId = NAME_None;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Fish Purchase", meta=(ToolTip="Blueprintで設定する魚種カテゴリです。初期魚種は未分類にします。"))
+    ENPCFishPurchaseCategory Category = ENPCFishPurchaseCategory::None;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Fish Purchase", meta=(ToolTip="魚種データテーブルの購入価格（Pay）です。"))
+    int32 Price = 0;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Fish Purchase", meta=(ToolTip="魚種が購入済みならTrueです。"))
+    bool bOwned = false;
+};
+
+DECLARE_DYNAMIC_MULTICAST_DELEGATE(FOnOwnedFishSwitchRequested);
+
 class AAIController;
 class UEnemyAIAttackComponent;
 
@@ -181,6 +228,29 @@ public:
 
     UFUNCTION(BlueprintCallable, BlueprintPure, Category="AI|Ability")
     bool IsSpecialMovementActive() const;
+
+    UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category="AI|Fish Purchase", meta=(ToolTip="現在HPと最大HPから購入目的を更新します。HP帯に入ったときだけ目的を抽選し、同じ帯の間は結果を保持します。"))
+    ENPCFishPurchasePurpose UpdateFishPurchasePurpose(float CurrentHP, float MaxHP);
+
+    UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category="AI|Fish Purchase", meta=(ToolTip="ゴール直前のHPから目的を更新し、その結果を購入用に保存します。無効なHPでは未確定を保存します。"))
+    ENPCFishPurchasePurpose SaveGoalPurchasePurpose(float CurrentHP, float MaxHP);
+
+    UFUNCTION(BlueprintPure, Category="AI|Fish Purchase", meta=(ToolTip="保存したゴール時点の購入目的を返します。未保存または消去後は未確定です。"))
+    ENPCFishPurchasePurpose GetSavedGoalPurchasePurpose() const;
+
+    UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category="AI|Fish Purchase", meta=(ToolTip="ゴール時に保存した目的を消去します。購入の判断完了時、死亡確定時、リスポーン失敗時に呼びます。"))
+    void ClearSavedGoalPurchasePurpose();
+
+    UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category="AI|Fish Purchase", meta=(ToolTip="指定の目的から今回の魚種カテゴリを選びます。回避目的のカテゴリ抽選は購入・切替の試行ごとに一度呼びます。"))
+    ENPCFishPurchaseCategory SelectFishPurchaseCategory(ENPCFishPurchasePurpose Purpose) const;
+
+    UPROPERTY(BlueprintAssignable, Category="AI|Fish Purchase", meta=(ToolTip="攻撃モードから購入済み魚種への無料切替を試すとき、サーバーで通知します。"))
+    FOnOwnedFishSwitchRequested OnOwnedFishSwitchRequested;
+
+    UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category="AI|Fish Purchase", meta=(ToolTip="魚種候補、HP、所持Payから見送り・無料切替・新規購入・貯金を判断します。ゴール後は保存目的を一度だけ使用します。"))
+    ENPCFishPurchaseDecision ChooseNPCFish(const TArray<FNPCFishPurchaseCandidate>& Candidates,
+        FName CurrentFish, FName SharkFish, int32 Pay, float CurrentHP, float MaxHP,
+        bool bAfterGoal, FName& SelectedFish);
 
     UFUNCTION(BlueprintPure, Category="AI|Stuck")
     bool IsDashBlockedForRecovery() const;
@@ -766,6 +836,33 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|FishChange", meta=(ToolTip="弱いAIが攻撃モードで魚種変更を試す確率（0～1）。大きいほど選択されやすくなります。"))
     float WeakFishChangeChance = 0.20f;
 
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Fish Purchase", meta=(ClampMin="0", ClampMax="1", ToolTip="回避目的となるHP割合の上限（0～1、境界は妨害側）。大きいほど回避になる範囲が広がります。高HP境界以下に設定します。"))
+    float FishPurchaseLowHPThreshold = 0.30f;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Fish Purchase", meta=(ClampMin="0", ClampMax="1", ToolTip="妨害または蹂躙を抽選する高HP帯の下限（0～1、境界を含む）。大きいほど高HP帯に入りにくくなります。"))
+    float FishPurchaseHighHPThreshold = 0.70f;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Fish Purchase", meta=(ToolTip="低HP帯での回避・妨害・蹂躙の重みです。Xが回避、Yが妨害、Zが蹂躙で、合計に対する比率で抽選します。"))
+    FVector LowHPPurchaseWeights = FVector(90.0, 10.0, 0.0);
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Fish Purchase", meta=(ToolTip="中HP帯での回避・妨害・蹂躙の重みです。Xが回避、Yが妨害、Zが蹂躙で、値が大きい目的ほど選ばれます。"))
+    FVector MidHPPurchaseWeights = FVector(10.0, 80.0, 10.0);
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Fish Purchase", meta=(ToolTip="高HP帯での回避・妨害・蹂躙の重みです。Xが回避、Yが妨害、Zが蹂躙で、0の目的は抽選されません。"))
+    FVector HighHPPurchaseWeights = FVector(0.0, 50.0, 50.0);
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Fish Purchase", meta=(ClampMin="0", ClampMax="1", ToolTip="蹂躙目的で未購入のサメにPayが届かないとき、新規購入を見送る確率（0～1）。購入済み魚種には無料で切替できます。"))
+    float DominationSavePayChance = 0.50f;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Fish Purchase", meta=(ClampMin="0", ClampMax="1", ToolTip="購入済み候補と購入可能な未購入候補が両方あるとき、新規購入を選ぶ確率（0～1）。"))
+    float NewPurchaseChance = 0.50f;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Fish Purchase", meta=(ClampMin="0", ClampMax="1", ToolTip="回避目的でスピード系を引く確率（0～1）。大きいほど妨害系・パワー系を合わせた確率が下がります。"))
+    float EvasionSpeedChance = 0.80f;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Fish Purchase", meta=(ClampMin="0", ClampMax="1", ToolTip="回避目的でスピード系以外を引いた場合にパワー系を選ぶ条件付き確率（0～1）。残りは妨害系です。"))
+    float EvasionOtherPowerChance = 0.50f;
+
     // =========================================================
     // Vision Debug
     // =========================================================
@@ -856,6 +953,9 @@ private:
 
     enum class EStuckMovement : uint8 { None, Swim, Dash, TunaDash };
     EStuckMovement LastStuckMovement = EStuckMovement::None;
+    int32 FishPurchaseHPBand = INDEX_NONE;
+    ENPCFishPurchasePurpose CurrentFishPurchasePurpose = ENPCFishPurchasePurpose::None;
+    ENPCFishPurchasePurpose SavedGoalPurchasePurpose = ENPCFishPurchasePurpose::None;
     bool bMovementRecoverySuspended = false;
     bool bRecoveringFromStuck = false;
     bool bSteeringMovementRequested = false;
@@ -1193,6 +1293,7 @@ private:
     void ReturnFromAttack();
 
     void TryChangeFishOnAttackMode();
+    bool CanChooseNPCFish(bool bAfterGoal) const;
 
     bool IsValidAttackCandidate(AActor* CandidateActor) const;
 
