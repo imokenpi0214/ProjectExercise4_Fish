@@ -13,7 +13,7 @@ class PROJECT4_FISH_API UCombatHitStopSubsystem : public UTickableWorldSubsystem
     GENERATED_BODY()
 
 public:
-    void Apply(AActor* Actor, double Duration, float TimeScale);
+    void Apply(AActor* Actor, double Duration, float TimeScale, TOptional<FVector> Knockback = {});
     virtual void Tick(float DeltaTime) override;
     virtual TStatId GetStatId() const override;
     virtual bool IsTickable() const override;
@@ -30,6 +30,7 @@ private:
         float AppliedScale;
         TWeakObjectPtr<UCharacterMovementComponent> PausedMovement;
         TArray<TWeakObjectPtr<USkeletalMeshComponent>> PausedMeshes;
+        FVector Knockback;
     };
 
     static void Release(AActor& Actor, const FStop& Stop);

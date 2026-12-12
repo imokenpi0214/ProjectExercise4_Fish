@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "Camera/CameraTypes.h"
 #include "Components/ActorComponent.h"
+#include "Engine/NetSerialization.h"
 #include "CombatImpactComponent.generated.h"
 
 class ACameraActor;
@@ -28,7 +29,8 @@ public:
 
 private:
     UFUNCTION(Client, Reliable)
-    void ClientPresentCombatImpact(APawn* Victim, APawn* Attacker, bool bFinishingHit, float Duration, float TimeScale);
+    void ClientPresentCombatImpact(APawn* Victim, APawn* Attacker, bool bFinishingHit,
+                                   float Duration, float TimeScale, FVector_NetQuantize10 Knockback);
 
     void StartCamera(APlayerController& Controller, APawn* Attacker, APawn* Victim, float Duration, bool bSideView);
     void StopCamera(APlayerController* Controller);
@@ -42,6 +44,12 @@ private:
 
     UPROPERTY(EditDefaultsOnly, Category="Combat Impact", meta=(ClampMin="0.001", ClampMax="1"))
     float HitTimeScale = 0.035f;
+
+    UPROPERTY(EditDefaultsOnly, Category="Combat Impact", meta=(ClampMin="0", ToolTip="Velocity added away from the attacker in centimeters per second."))
+    float KnockbackSpeed = 450.0f;
+
+    UPROPERTY(EditDefaultsOnly, Category="Combat Impact", meta=(ClampMin="0", ToolTip="Scales the base knockback speed. A value of 1 uses the base speed."))
+    float KnockbackMultiplier = 10.0f;
 
     UPROPERTY(EditDefaultsOnly, Category="Combat Impact|Camera", meta=(ClampMin="0", Units="deg"))
     float HitShakeDegrees = 1.15f;

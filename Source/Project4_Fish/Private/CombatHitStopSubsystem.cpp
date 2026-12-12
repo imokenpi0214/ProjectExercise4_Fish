@@ -4,7 +4,7 @@
 #include "GameFramework/CharacterMovementComponent.h"
 #include "HAL/PlatformTime.h"
 
-void UCombatHitStopSubsystem::Apply(AActor* Actor, double Duration, float TimeScale)
+void UCombatHitStopSubsystem::Apply(AActor* Actor, double Duration, float TimeScale, TOptional<FVector> Knockback)
 {
     if (!IsValid(Actor) || Duration <= 0)
     {
@@ -16,13 +16,17 @@ void UCombatHitStopSubsystem::Apply(AActor* Actor, double Duration, float TimeSc
     {
         Stop->EndsAt = FMath::Max(Stop->EndsAt, EndsAt);
         Stop->AppliedScale = FMath::Min(Stop->AppliedScale, Stop->OriginalScale * TimeScale);
+        if (Knockback.IsSet())
+        {
+            Stop->Knockback = Knockback.GetValue();
+        }
         Actor->CustomTimeDilation = Stop->AppliedScale;
         return;
     }
 
     const float Original = Actor->CustomTimeDilation;
     const float Applied = Original * TimeScale;
-    FStop& Stop = Stops.Add(Actor, {EndsAt, Original, Applied, {}, {}});
+    FStop& Stop = Stops.Add(Actor, {EndsAt, Original, Applied, {}, {}, Knockback.Get(FVector::ZeroVector)});
     Actor->CustomTimeDilation = Applied;
     if (const auto* Character = Cast<ACharacter>(Actor))
     {
@@ -76,6 +80,13 @@ void UCombatHitStopSubsystem::Tick(float DeltaTime)
         if (Actor)
         {
             Release(*Actor, It.Value());
+            if (auto* Movement = It.Value().PausedMovement.Get();
+                Movement && Movement->MovementMode != MOVE_None && !It.Value().Knockback.IsNearlyZero())
+            {
+                const FVector Direction = It.Value().Knockback.GetSafeNormal();
+                const double SpeedTowardImpact = FMath::Min(0.0, FVector::DotProduct(Movement->Velocity, Direction));
+                Movement->AddImpulse(It.Value().Knockback - Direction * SpeedTowardImpact, true);
+            }
         }
         It.RemoveCurrent();
     }
