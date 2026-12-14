@@ -67,17 +67,16 @@ void UCombatImpactComponent::ReportCombatImpact(AActor* Victim, AActor* Attacker
 
     if (Sender)
     {
-        Sender->ClientPresentCombatImpact(VictimPawn, AttackerPawn, bFinishingHit, Duration, TimeScale, FVector::ZeroVector);
+        Sender->ClientPresentCombatImpact(VictimPawn, AttackerPawn, bFinishingHit, Duration);
     }
     if (Receiver)
     {
-        Receiver->ClientPresentCombatImpact(VictimPawn, AttackerPawn, bFinishingHit, Duration, TimeScale, Knockback);
+        Receiver->ClientPresentCombatImpact(VictimPawn, AttackerPawn, bFinishingHit, Duration);
     }
 }
 
 void UCombatImpactComponent::ClientPresentCombatImpact_Implementation(APawn* Victim, APawn* Attacker, bool bFinishingHit,
-                                                                     float Duration, float TimeScale,
-                                                                     FVector_NetQuantize10 Knockback)
+                                                                     float Duration)
 {
     auto* Controller = Cast<APlayerController>(GetOwner());
     if (!Controller || !Controller->IsLocalController() || !Controller->PlayerCameraManager)
@@ -89,9 +88,8 @@ void UCombatImpactComponent::ClientPresentCombatImpact_Implementation(APawn* Vic
     {
         if (auto* Stop = GetWorld()->GetSubsystem<UCombatHitStopSubsystem>())
         {
-            const bool bLocalVictim = Victim && Victim == Controller->GetPawn();
-            Stop->Apply(Victim, Duration, TimeScale, bLocalVictim ? FVector(Knockback) : FVector::ZeroVector);
-            Stop->Apply(Attacker, Duration, TimeScale);
+            Stop->Apply(Victim, Duration, 1.0f);
+            Stop->Apply(Attacker, Duration, 1.0f);
         }
     }
 

@@ -30,17 +30,17 @@ public:
 private:
     UFUNCTION(Client, Reliable)
     void ClientPresentCombatImpact(APawn* Victim, APawn* Attacker, bool bFinishingHit,
-                                   float Duration, float TimeScale, FVector_NetQuantize10 Knockback);
+                                   float Duration);
 
     void StartCamera(APlayerController& Controller, APawn* Attacker, APawn* Victim, float Duration, bool bSideView);
     void StopCamera(APlayerController* Controller);
     FMinimalViewInfo BuildSideView(APlayerController& Controller, APawn& Attacker, APawn& Victim) const;
 
     UPROPERTY(EditDefaultsOnly, Category="Combat Impact", meta=(ClampMin="0.01"))
-    float HitSeconds = 0.385f;
+    float HitSeconds = 0.5775f;
 
     UPROPERTY(EditDefaultsOnly, Category="Combat Impact", meta=(ClampMin="0.05"))
-    float KnockoutSeconds = 0.72f;
+    float KnockoutSeconds = 1.08f;
 
     UPROPERTY(EditDefaultsOnly, Category="Combat Impact", meta=(ClampMin="0.001", ClampMax="1"))
     float HitTimeScale = 0.035f;
@@ -49,13 +49,13 @@ private:
     float KnockbackSpeed = 450.0f;
 
     UPROPERTY(EditDefaultsOnly, Category="Combat Impact", meta=(ClampMin="0", ToolTip="Scales the base knockback speed. A value of 1 uses the base speed."))
-    float KnockbackMultiplier = 10.0f;
+    float KnockbackMultiplier = 1.0f;
 
     UPROPERTY(EditDefaultsOnly, Category="Combat Impact|Camera", meta=(ClampMin="0", Units="deg"))
-    float HitShakeDegrees = 1.15f;
+    float HitShakeDegrees = 1.725f;
 
     UPROPERTY(EditDefaultsOnly, Category="Combat Impact|Camera", meta=(ClampMin="0", Units="deg"))
-    float KnockoutShakeDegrees = 2.0f;
+    float KnockoutShakeDegrees = 3.0f;
 
     UPROPERTY(EditDefaultsOnly, Category="Combat Impact|Camera", meta=(ClampMin="0", Units="s"))
     float SideCameraEnterSeconds = 0.10f;
