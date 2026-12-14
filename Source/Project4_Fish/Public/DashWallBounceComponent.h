@@ -53,6 +53,9 @@ public:
     bool IsWallStunned() const;
 
     // 壁衝突開始時にBPへ通知
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Wall Bounce|Debug", meta=(ToolTip="壁反射の衝突・RPC・判定結果をログに表示します。調査時に有効にします。"))
+    bool bDebugWallBounce = false;
+
     UPROPERTY(BlueprintAssignable, Category="Wall Bounce")
     FOnWallBounceStarted OnWallBounceStarted;
 

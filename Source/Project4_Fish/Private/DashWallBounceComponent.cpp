@@ -177,9 +177,10 @@ void UDashWallBounceComponent::OnCapsuleHit(
     const float ImpactSpeed =
         Movement->Velocity.Size2D();
 
-    UE_LOG(
+    UE_CLOG(
+        bDebugWallBounce,
         LogTemp,
-        Warning,
+        Log,
         TEXT("[WallBounce] LOCAL HIT | Actor=%s | Speed=%.1f | Authority=%d"),
         *GetNameSafe(Character),
         ImpactSpeed,
@@ -204,9 +205,10 @@ void UDashWallBounceComponent::OnCapsuleHit(
     // ★追加：ホスト自身の衝突ダメージ通知
     if (Character->HasAuthority() && IsValid(this))
     {
-        UE_LOG(
+        UE_CLOG(
+            bDebugWallBounce,
             LogTemp,
-            Warning,
+            Log,
             TEXT("[WallBounce] DAMAGE EVENT | Host | Speed=%.1f"),
             ImpactSpeed
         );
@@ -222,9 +224,10 @@ void UDashWallBounceComponent::ServerRequestWallBounce_Implementation(
 {
     ACharacter* Character = Cast<ACharacter>(GetOwner());
 
-    UE_LOG(
+    UE_CLOG(
+        bDebugWallBounce,
         LogTemp,
-        Warning,
+        Log,
         TEXT("[WallBounce] RPC RECEIVED | Actor=%s"),
         *GetNameSafe(Character)
     );
@@ -251,9 +254,10 @@ void UDashWallBounceComponent::ServerRequestWallBounce_Implementation(
 
     if (!bDashActive)
     {
-        UE_LOG(
+        UE_CLOG(
+            bDebugWallBounce,
             LogTemp,
-            Warning,
+            Log,
             TEXT("[WallBounce] REJECT: DashActive FALSE")
         );
         return;
@@ -261,9 +265,10 @@ void UDashWallBounceComponent::ServerRequestWallBounce_Implementation(
 
     if (bIsStunned)
     {
-        UE_LOG(
+        UE_CLOG(
+            bDebugWallBounce,
             LogTemp,
-            Warning,
+            Log,
             TEXT("[WallBounce] REJECT: Already stunned")
         );
         return;
@@ -289,9 +294,10 @@ void UDashWallBounceComponent::ServerRequestWallBounce_Implementation(
     if (HitLocation.ContainsNaN() ||
         WallNormal.ContainsNaN())
     {
-        UE_LOG(
+        UE_CLOG(
+            bDebugWallBounce,
             LogTemp,
-            Warning,
+            Log,
             TEXT("[WallBounce] REJECT: Invalid hit data")
         );
         return;
@@ -314,9 +320,10 @@ void UDashWallBounceComponent::ServerRequestWallBounce_Implementation(
 
     if (Distance > MaxHitDistance)
     {
-        UE_LOG(
+        UE_CLOG(
+            bDebugWallBounce,
             LogTemp,
-            Warning,
+            Log,
             TEXT("[WallBounce] REJECT: DISTANCE | Actual=%.1f"),
             Distance
         );
@@ -359,9 +366,10 @@ void UDashWallBounceComponent::ServerRequestWallBounce_Implementation(
 
     if (!bFoundWall || !ServerHit.bBlockingHit)
     {
-        UE_LOG(
+        UE_CLOG(
+            bDebugWallBounce,
             LogTemp,
-            Warning,
+            Log,
             TEXT("[WallBounce] REJECT: SWEEP FAILED")
         );
         return;
@@ -392,9 +400,10 @@ void UDashWallBounceComponent::ServerRequestWallBounce_Implementation(
 
     if (NormalDot < 0.8f)
     {
-        UE_LOG(
+        UE_CLOG(
+            bDebugWallBounce,
             LogTemp,
-            Warning,
+            Log,
             TEXT("[WallBounce] REJECT: NORMAL MISMATCH | Dot=%.3f"),
             NormalDot
         );
@@ -418,18 +427,20 @@ void UDashWallBounceComponent::ServerRequestWallBounce_Implementation(
 
     if (!CanBounce(ServerVelocity, VerifiedNormal))
     {
-        UE_LOG(
+        UE_CLOG(
+            bDebugWallBounce,
             LogTemp,
-            Warning,
+            Log,
             TEXT("[WallBounce] REJECT: ANGLE | Speed=%.1f"),
             ImpactSpeed
         );
         return;
     }
 
-    UE_LOG(
+    UE_CLOG(
+        bDebugWallBounce,
         LogTemp,
-        Warning,
+        Log,
         TEXT("[WallBounce] SERVER ACCEPTED | Actor=%s | Speed=%.1f"),
         *GetNameSafe(Character),
         ImpactSpeed
@@ -441,9 +452,10 @@ void UDashWallBounceComponent::ServerRequestWallBounce_Implementation(
     // ★追加：サーバー承認後にダメージイベント通知
     if (IsValid(this))
     {
-        UE_LOG(
+        UE_CLOG(
+            bDebugWallBounce,
             LogTemp,
-            Warning,
+            Log,
             TEXT("[WallBounce] DAMAGE EVENT | Server | Speed=%.1f"),
             ImpactSpeed
         );
@@ -505,9 +517,10 @@ void UDashWallBounceComponent::StartWallBounce(
         Character->ForceNetUpdate();
     }
 
-    UE_LOG(
+    UE_CLOG(
+        bDebugWallBounce,
         LogTemp,
-        Warning,
+        Log,
         TEXT("[WallBounce] BOUNCE STARTED | Actor=%s | Authority=%d"),
         *GetNameSafe(Character),
         Character->HasAuthority() ? 1 : 0

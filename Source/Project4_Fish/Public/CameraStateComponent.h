@@ -43,6 +43,9 @@ public:
     UFUNCTION(BlueprintCallable, Category = "Camera State")
     void SetChargeNow(bool bNewCharge);
 
+    UFUNCTION(BlueprintCallable, Category = "Camera State", meta = (ToolTip = "実際のチャージ進捗（0～1）をFOVに反映します。1でチャージ目標FOVに到達します。チャージ中に呼び出します。"))
+    void SetChargeFOVProgress(float Progress);
+
     UFUNCTION(BlueprintCallable, Category = "Camera State")
     void SetDashNow(bool bNewDash);
 
@@ -68,6 +71,8 @@ private:
     UCameraComponent* CameraComponent = nullptr;
 
     float FOVVelocity = 0.0f;
+    TOptional<float> ChargeStartFOV;
+    TOptional<float> ChargeFOVProgress;
 
 private:
     const FCameraStateSettings& GetCurrentCameraSettings() const;

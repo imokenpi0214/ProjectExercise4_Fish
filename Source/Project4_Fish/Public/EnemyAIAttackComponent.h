@@ -11,6 +11,7 @@ class UCharacterMovementComponent;
 class UPrimitiveComponent;
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE(FOnAINormalDashReleased);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE(FOnAINormalDashEnded);
 
 
 /**
@@ -49,6 +50,9 @@ public:
 
     UPROPERTY(BlueprintAssignable, Category="AI|Attack", meta=(ToolTip="NPCの通常ダッシュがチャージ解放から成立したとき、サーバーで一回通知します。タコの墨やホタルイカの発光につなげられます。"))
     FOnAINormalDashReleased OnNormalDashReleased;
+
+    UPROPERTY(BlueprintAssignable, Category="AI|Attack", meta=(ToolTip="通常ダッシュの終了、または通常ダッシュ・チャージのキャンセルで通常速度を復元した後、サーバーで一度通知します。"))
+    FOnAINormalDashEnded OnNormalDashEnded;
 
 
 protected:

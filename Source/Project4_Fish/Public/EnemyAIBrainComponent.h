@@ -261,6 +261,9 @@ public:
     UFUNCTION(BlueprintPure, Category="AI|Stuck", meta=(ToolTip="移動復帰の停止フラグを返します。魚種変更などで一時停止する前の値を保存し、処理完了後に復元できます。"))
     bool IsMovementRecoverySuspended() const;
 
+    UFUNCTION(BlueprintPure, Category="AI|Movement", meta=(ToolTip="NPCのチャージ、ダッシュ、特殊移動、スタック復帰中など、所持量に応じた通常速度の更新を保留すべき状態ならTrueを返します。"))
+    bool ShouldDeferItemSpeedRefresh() const;
+
     // Set while dying, caught, or otherwise unable to perform AI movement.
     UFUNCTION(BlueprintCallable, Category="AI|Stuck")
     void SetMovementRecoverySuspended(bool bSuspended);
@@ -1347,6 +1350,8 @@ private:
     void TickStuckRecovery(float DeltaTime);
     bool FindStuckRecoveryGoal(FVector& OutGoal) const;
     void LogStuckRecovery(const TCHAR* Event) const;
+    bool ShouldLogWatchdogWarning(FName Reason) const;
+    mutable TMap<FName, double> LastWatchdogWarningTimes;
     void FinishStuckRecovery(bool bEscaped);
     void RecordNormalRecoveryResult(bool bEscaped);
     bool TryStartForcedRecovery();

@@ -42,6 +42,17 @@ void UCameraStateComponent::TickComponent(
         return;
     }
 
+    if (Charge_Now && !Dash_Now && ChargeFOVProgress.IsSet())
+    {
+        // The gameplay graph supplies progress. Keep its FOV until the next update.
+        return;
+    }
+    if (!Charge_Now || Dash_Now)
+    {
+        ChargeStartFOV.Reset();
+        ChargeFOVProgress.Reset();
+    }
+
     const FCameraStateSettings& CurrentSettings = GetCurrentCameraSettings();
 
     const float CurrentFOV = CameraComponent->FieldOfView;
@@ -59,12 +70,44 @@ void UCameraStateComponent::TickComponent(
 
 void UCameraStateComponent::SetChargeNow(bool bNewCharge)
 {
+    if (!bNewCharge || !Charge_Now)
+    {
+        ChargeFOVProgress.Reset();
+        ChargeStartFOV.Reset();
+        if (bNewCharge && CameraComponent)
+        {
+            ChargeStartFOV = CameraComponent->FieldOfView;
+        }
+    }
     Charge_Now = bNewCharge;
+}
+
+void UCameraStateComponent::SetChargeFOVProgress(float Progress)
+{
+    if (!CameraComponent || !Charge_Now || Dash_Now || !FMath::IsFinite(Progress))
+    {
+        return;
+    }
+
+    if (!ChargeStartFOV.IsSet())
+    {
+        ChargeStartFOV = CameraComponent->FieldOfView;
+    }
+    const float Alpha = FMath::Clamp(Progress, 0.0f, 1.0f);
+    ChargeFOVProgress = Alpha;
+    FOVVelocity = 0.0f;
+    CameraComponent->SetFieldOfView(Alpha >= 1.0f
+        ? ChargeSettings.TargetFOV
+        : FMath::Lerp(ChargeStartFOV.GetValue(), ChargeSettings.TargetFOV, Alpha));
 }
 
 void UCameraStateComponent::SetDashNow(bool bNewDash)
 {
     Dash_Now = bNewDash;
+    if (bNewDash)
+    {
+        SetChargeNow(false);
+    }
 }
 
 const FCameraStateSettings& UCameraStateComponent::GetCurrentCameraSettings() const

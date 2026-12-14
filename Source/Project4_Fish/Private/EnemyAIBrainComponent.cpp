@@ -1,6 +1,7 @@
 #include "EnemyAIBrainComponent.h"
 
 #include "AIController.h"
+#include "HAL/PlatformTime.h"
 #include "AITunaDashInterface.h"
 #include "CollisionShape.h"
 #include "Components/CapsuleComponent.h"
@@ -2858,6 +2859,18 @@ bool UEnemyAIBrainComponent::IsMovementRecoverySuspended() const
     return bMovementRecoverySuspended;
 }
 
+bool UEnemyAIBrainComponent::ShouldDeferItemSpeedRefresh() const
+{
+    if (bSpecialMovementActive || bMovementRecoverySuspended || bRecoveringFromStuck || IsForcedRecoveryActive())
+    {
+        return true;
+    }
+
+    const AActor* Owner = GetOwner();
+    const auto* Attack = Owner ? Owner->FindComponentByClass<UEnemyAIAttackComponent>() : nullptr;
+    return Attack && (Attack->IsCharging() || Attack->IsDashing() || Attack->IsTunaDashActive());
+}
+
 void UEnemyAIBrainComponent::SetMovementRecoverySuspended(bool bSuspended)
 {
     if (!GetOwner() || !GetOwner()->HasAuthority())
@@ -3094,6 +3107,20 @@ bool UEnemyAIBrainComponent::FindStuckRecoveryGoal(FVector& OutGoal) const
         }
     }
     return false;
+}
+
+bool UEnemyAIBrainComponent::ShouldLogWatchdogWarning(FName Reason) const
+{
+    constexpr double WarningIntervalSeconds = 15.0;
+    const double Now = FPlatformTime::Seconds();
+    if (const double* LastTime = LastWatchdogWarningTimes.Find(Reason);
+        LastTime && Now - *LastTime < WarningIntervalSeconds)
+    {
+        return false;
+    }
+
+    LastWatchdogWarningTimes.Add(Reason, Now);
+    return true;
 }
 
 void UEnemyAIBrainComponent::LogStuckRecovery(const TCHAR* Event) const
@@ -3505,7 +3532,7 @@ bool UEnemyAIBrainComponent::FindWatchdogRecoveryPoint(FVector& OutLocation, FSt
     UGameplayStatics::GetAllActorsOfClassWithTag(this, ATargetPoint::StaticClass(), TEXT("NPCRecoveryPoint"), Points);
     if (Points.IsEmpty())
     {
-        UE_LOG(LogTemp, Warning, TEXT("[NPC Stuck] Watchdog %s: no Target Point tagged NPCRecoveryPoint"),
+        UE_CLOG(ShouldLogWatchdogWarning(TEXT("NoTaggedPoint")), LogTemp, Warning, TEXT("[NPC Stuck] Watchdog %s: no Target Point tagged NPCRecoveryPoint"),
             *GetNameSafe(OwnerPawn));
         return false;
     }
@@ -3513,7 +3540,7 @@ bool UEnemyAIBrainComponent::FindWatchdogRecoveryPoint(FVector& OutLocation, FSt
     const auto* Capsule = CastChecked<ACharacter>(OwnerPawn)->GetCapsuleComponent();
     if (!Capsule)
     {
-        UE_LOG(LogTemp, Warning, TEXT("[NPC Stuck] Watchdog %s: no movement capsule for recovery point"),
+        UE_CLOG(ShouldLogWatchdogWarning(TEXT("NoCapsule")), LogTemp, Warning, TEXT("[NPC Stuck] Watchdog %s: no movement capsule for recovery point"),
             *GetNameSafe(OwnerPawn));
         return false;
     }
@@ -3547,7 +3574,7 @@ bool UEnemyAIBrainComponent::FindWatchdogRecoveryPoint(FVector& OutLocation, FSt
                 continue;
             }
         }
-        UE_LOG(LogTemp, Log, TEXT("[NPC Stuck] Watchdog %s: recovery point %s rejected: %s"),
+        UE_CLOG(bDebugStuckRecovery, LogTemp, Log, TEXT("[NPC Stuck] Watchdog %s: recovery point %s rejected: %s"),
             *GetNameSafe(OwnerPawn), *GetNameSafe(Point), Failure);
     }
     return bFound;
@@ -3608,7 +3635,7 @@ bool UEnemyAIBrainComponent::TickStuckWatchdog(float DeltaTime)
     auto* Character = CastChecked<ACharacter>(OwnerPawn);
     auto* Movement = Character->GetCharacterMovement();
     const FVector Velocity = OwnerPawn->GetVelocity();
-    UE_LOG(LogTemp, Warning, TEXT("[NPC Stuck] Watchdog %s Location=%s Velocity=%s Mode=%d MovementMode=%d CustomMode=%d Suspended=%d Recovering=%d Forced=%d Special=%d Charging=%d Attacking=%d WaitingForHook=%d Steering=%d Intent=%d PathStatus=%d Seconds=%.1f"),
+    UE_CLOG(bDebugStuckRecovery, LogTemp, Log, TEXT("[NPC Stuck] Watchdog %s Location=%s Velocity=%s Mode=%d MovementMode=%d CustomMode=%d Suspended=%d Recovering=%d Forced=%d Special=%d Charging=%d Attacking=%d WaitingForHook=%d Steering=%d Intent=%d PathStatus=%d Seconds=%.1f"),
         *GetNameSafe(OwnerPawn), *Location.ToCompactString(), *Velocity.ToCompactString(),
         static_cast<int32>(CurrentMode), static_cast<int32>(Movement->MovementMode),
         Movement->CustomMovementMode, bMovementRecoverySuspended, bRecoveringFromStuck, bForcedRecoveryActive,
@@ -3619,13 +3646,16 @@ bool UEnemyAIBrainComponent::TickStuckWatchdog(float DeltaTime)
     FVector Destination;
     FString Diagnostics;
     FString PointName;
-    const bool bUseRecoveryPoint = !FindForcedRecoverySafeLocation(Destination, &Diagnostics);
+    const bool bUseRecoveryPoint = !FindForcedRecoverySafeLocation(Destination, bDebugStuckRecovery ? &Diagnostics : nullptr);
     if (bUseRecoveryPoint)
     {
-        UE_LOG(LogTemp, Warning, TEXT("[NPC Stuck] Watchdog %s: no verified swim location (%s)"),
+        UE_CLOG(bDebugStuckRecovery, LogTemp, Log, TEXT("[NPC Stuck] Watchdog %s: no verified swim location (%s)"),
             *GetNameSafe(OwnerPawn), *Diagnostics);
         if (!FindWatchdogRecoveryPoint(Destination, PointName))
         {
+            UE_CLOG(ShouldLogWatchdogWarning(TEXT("NoSafeDestination")), LogTemp, Warning,
+                TEXT("[NPC Stuck] Watchdog %s: no safe swim location or usable NPCRecoveryPoint"),
+                *GetNameSafe(OwnerPawn));
             return false;
         }
     }
@@ -3653,7 +3683,7 @@ bool UEnemyAIBrainComponent::TickStuckWatchdog(float DeltaTime)
     if (!bDestinationClear ||
         !OwnerPawn->SetActorLocation(Destination, false, nullptr, ETeleportType::TeleportPhysics))
     {
-        UE_LOG(LogTemp, Warning, TEXT("[NPC Stuck] Watchdog %s: safe relocation failed (%s): %s"),
+        UE_CLOG(ShouldLogWatchdogWarning(TEXT("RelocationFailed")), LogTemp, Warning, TEXT("[NPC Stuck] Watchdog %s: safe relocation failed (%s): %s"),
             *GetNameSafe(OwnerPawn), *PointName, bDestinationClear ? TEXT("SetActorLocation failed") : Failure);
         return false;
     }
@@ -3664,7 +3694,7 @@ bool UEnemyAIBrainComponent::TickStuckWatchdog(float DeltaTime)
     StuckRecoveryFailures = 0;
     LastVerifiedSwimLocation = OwnerPawn->GetActorLocation();
     ResetStuckWatchdog();
-    UE_LOG(LogTemp, Log, TEXT("[NPC Stuck] Watchdog %s relocated to %s via %s"),
+    UE_CLOG(bDebugStuckRecovery, LogTemp, Log, TEXT("[NPC Stuck] Watchdog %s relocated to %s via %s"),
         *GetNameSafe(OwnerPawn), *Destination.ToCompactString(),
         bUseRecoveryPoint ? *PointName : TEXT("local swim location"));
     return true;

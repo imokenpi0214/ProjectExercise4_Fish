@@ -178,6 +178,7 @@ void UEnemyAIAttackComponent::CancelDashAttack()
         return;
     }
 
+    const bool bWasNormalDashOrCharge = bIsDashing || (bIsCharging && !bChargingTunaDash);
     ClearDashAttackState();
     if (IsWallStunned())
     {
@@ -206,6 +207,11 @@ void UEnemyAIAttackComponent::CancelDashAttack()
                 AIController->StopMovement();
             }
         }
+    }
+
+    if (bWasNormalDashOrCharge && GetOwner() && GetOwner()->HasAuthority())
+    {
+        OnNormalDashEnded.Broadcast();
     }
 }
 
@@ -543,6 +549,7 @@ void UEnemyAIAttackComponent::ReleaseDashAttack()
 
 void UEnemyAIAttackComponent::FinishDashAttack()
 {
+    const bool bWasNormalDash = bIsDashing && !bIsTunaDashActive;
     SetAttackCollisionEnabled(false);
 
     bIsAttacking = false;
@@ -592,6 +599,11 @@ void UEnemyAIAttackComponent::FinishDashAttack()
                 BrainComponent->SetAIMode(EEnemyAIMode::Wander);
             }
         }
+    }
+
+    if (bWasNormalDash && GetOwner() && GetOwner()->HasAuthority())
+    {
+        OnNormalDashEnded.Broadcast();
     }
 }
 
