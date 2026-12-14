@@ -1,6 +1,7 @@
 #include "BattleHudFeedback.h"
 #include "Blueprint/UserWidget.h"
 #include "Components/TextBlock.h"
+#include "Components/PanelWidget.h"
 #include "Engine/World.h"
 
 namespace
@@ -38,6 +39,14 @@ void UBattleHudFeedback::ObserveBattleCounter(UUserWidget* Hud, UWidget* Counter
     Counter.Observed = CurrentValue;
     Counter.Label = GainLabel;
     Counter.Direction = BounceDirection;
+    for (auto* Parent = GainLabel->GetParent(); Parent; Parent = Parent->GetParent())
+    {
+        if (Parent == CounterMotion)
+        {
+            Counter.bGainFollowsCounter = true;
+            break;
+        }
+    }
 }
 
 void UBattleHudFeedback::FCounter::Observe(int32 Value, double Now)
@@ -82,7 +91,10 @@ void UBattleHudFeedback::FCounter::Update(UWidget& Motion, double Now)
         bBouncing = Progress < 1.0;
         const double Offset = Direction * 19.0 * (1.0 - Progress) * FMath::Sin(TwoPi * Progress);
         Motion.SetRenderTranslation(FVector2D(0, Offset));
-        GainLabel->SetRenderTranslation(FVector2D(0, Offset));
+        if (!bGainFollowsCounter)
+        {
+            GainLabel->SetRenderTranslation(FVector2D(0, Offset));
+        }
     }
 }
 
@@ -172,3 +184,4 @@ void UBattleHudFeedback::Tick(const FGeometry&, float)
     }
     UpdateRank(World->GetRealTimeSeconds());
 }
+

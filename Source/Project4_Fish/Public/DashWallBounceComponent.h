@@ -3,11 +3,36 @@
 
 #include "CoreMinimal.h"
 #include "Components/ActorComponent.h"
+#include "GameFramework/RootMotionSource.h"
 #include "DashWallBounceComponent.generated.h"
 
 class UPrimitiveComponent;
 class ACharacter;
 class FLifetimeProperty;
+
+USTRUCT()
+struct FRootMotionSource_FishWallBounce : public FRootMotionSource
+{
+    GENERATED_BODY()
+
+    FVector Direction = FVector::ZeroVector;
+    float InitialSpeed = 0.0f;
+    float Deceleration = 0.0f;
+
+    virtual FRootMotionSource* Clone() const override;
+    virtual UScriptStruct* GetScriptStruct() const override;
+    virtual bool Matches(const FRootMotionSource* Other) const override;
+    virtual bool NetSerialize(FArchive& Ar, UPackageMap* Map, bool& bOutSuccess) override;
+    virtual void PrepareRootMotion(float SimulationTime, float MovementTickTime,
+        const ACharacter& Character, const UCharacterMovementComponent& Movement) override;
+};
+
+template<>
+struct TStructOpsTypeTraits<FRootMotionSource_FishWallBounce>
+    : public TStructOpsTypeTraitsBase2<FRootMotionSource_FishWallBounce>
+{
+    enum { WithNetSerializer = true, WithCopy = true };
+};
 
 // 壁衝突開始イベント
 DECLARE_DYNAMIC_MULTICAST_DELEGATE(
@@ -125,12 +150,12 @@ protected:
 
     // クライアントからサーバーへ衝突を報告
     UFUNCTION(Server, Reliable)
-    void ServerRequestWallBounce(
-        FVector HitLocation,
-        FVector WallNormal
-    );
+    void ServerRequestWallBounce(FVector_NetQuantize HitLocation,
+        FVector_NetQuantizeNormal WallNormal, float ClientImpactTime, int32 Prediction);
 
-    // キャラクターのカプセル衝突イベント
+    UFUNCTION(Client, Reliable)
+    void ClientRejectWallBounce(int32 Prediction);
+
     UFUNCTION()
     void OnCapsuleHit(
         UPrimitiveComponent* HitComponent,
@@ -141,34 +166,15 @@ protected:
     );
 
 private:
-
-    // ローカルでノックバック中かどうか
     bool bLocalBounceActive = false;
-
-    // ノックバック方向
     FVector BounceDirection = FVector::ZeroVector;
+    double BounceStartedAt = 0.0;
+    uint16 BounceSourceId = 0;
+    int32 LocalPrediction = 0;
 
-    // 現在のノックバック速度
-    float CurrentBounceSpeed = 0.0f;
-
-    // スタン経過時間
-    float StunElapsedTime = 0.0f;
-
-    // 操作している本人か判定
-    bool IsLocallyControlledCharacter() const;
-
-    // 壁衝突の角度などを判定
-    bool CanBounce(
-        const FVector& Velocity,
-        const FVector& WallNormal
-    ) const;
-
-    // ノックバック開始
-    void StartWallBounce(
-        const FVector& WallNormal,
-        bool bAuthoritative
-    );
-
-    // スタン終了
+    double GetServerTime() const;
+    bool CanBounce(const FVector& Velocity, const FVector& WallNormal) const;
+    void StartWallBounce(const FVector& WallNormal, double ImpactTime);
+    void InstallBounceMotion(float Elapsed);
     void EndStun();
 };

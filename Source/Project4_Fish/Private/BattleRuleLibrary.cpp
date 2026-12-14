@@ -20,6 +20,5 @@ bool UBattleRuleLibrary::HasLivingHumanOpponent(const APlayerController* Control
 
 bool UBattleRuleLibrary::CanUseCombatActions(const AActor* Fighter)
 {
-    static const FName SafeZoneTag(TEXT("InSafeZone"));
-    return IsValid(Fighter) && !Fighter->ActorHasTag(SafeZoneTag);
+    return IsValid(Fighter);
 }

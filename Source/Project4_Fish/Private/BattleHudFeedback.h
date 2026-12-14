@@ -35,6 +35,7 @@ private:
         double DisplayUntil = 0.0;
         double BounceStartedAt = 0.0;
         bool bBouncing = false;
+        bool bGainFollowsCounter = false;
         TWeakObjectPtr<UTextBlock> Label;
         float Direction = 1.0f;
 
@@ -52,3 +53,4 @@ private:
     double RankBounceStartedAt = 0.0;
     bool bRankBouncing = false;
 };
+
