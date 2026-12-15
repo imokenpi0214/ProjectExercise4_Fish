@@ -5,6 +5,10 @@
 #include "CameraStateComponent.generated.h"
 
 class UCameraComponent;
+class APlayerController;
+class UHookedCameraModifier;
+struct FMinimalViewInfo;
+class APlayerCameraManager;
 
 USTRUCT(BlueprintType)
 struct FCameraStateSettings
@@ -30,6 +34,7 @@ public:
 
 protected:
     virtual void BeginPlay() override;
+    virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 
 public:
     virtual void TickComponent(
@@ -49,6 +54,12 @@ public:
     UFUNCTION(BlueprintCallable, Category = "Camera State")
     void SetDashNow(bool bNewDash);
 
+    UFUNCTION(BlueprintCallable, Category="Camera State|Hooked", meta=(ToolTip="釣り上げカメラを開始・終了します。Durationは上昇時間（秒）です。"))
+    void SetHookedCamera(bool bHooked, float Duration);
+
+    UFUNCTION(BlueprintCallable, Category="Camera State|Hooked", meta=(ToolTip="釣り上げカメラを中断し、視点とカメラ入力を戻します。"))
+    void ResetHookedCamera();
+
     // 現在の状態確認用
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Camera State")
     bool Charge_Now = false;
@@ -66,9 +77,63 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Camera Settings")
     FCameraStateSettings DashSettings;
 
+    UPROPERTY(EditAnywhere, Category="Camera Settings|Hooked", meta=(ToolTip="総旋回角度（度）です。", ClampMin="0"))
+    float HookOrbitDegrees = 360.0f;
+
+    UPROPERTY(EditAnywhere, Category="Camera Settings|Hooked", meta=(ToolTip="オンで反時計回りに旋回します。"))
+    bool bHookCounterClockwise = false;
+
+    UPROPERTY(EditAnywhere, Category="Camera Settings|Hooked", meta=(ToolTip="開始時の俯角（度）です。", ClampMin="0", ClampMax="89"))
+    float HookStartDepression = 12.0f;
+
+    UPROPERTY(EditAnywhere, Category="Camera Settings|Hooked", meta=(ToolTip="終了時の俯角（度）です。", ClampMin="0", ClampMax="89"))
+    float HookEndDepression = 85.0f;
+
+    UPROPERTY(EditAnywhere, Category="Camera Settings|Hooked", meta=(ToolTip="旋回中心からの距離（cm）です。", ClampMin="1"))
+    float HookCameraDistance = 450.0f;
+
+    UPROPERTY(EditAnywhere, Category="Camera Settings|Hooked", meta=(ToolTip="カメラのワールド座標オフセット（cm）です。"))
+    FVector HookCameraOffset = FVector::ZeroVector;
+
+    UPROPERTY(EditAnywhere, Category="Camera Settings|Hooked", meta=(ToolTip="終盤の旋回中心の開始位置からの高さ（cm）です。", ClampMin="0"))
+    float HookPassFocusHeight = 420.0f;
+
+    UPROPERTY(EditAnywhere, Category="Camera Settings|Hooked", meta=(ToolTip="固定位置への移行を始める進捗です。", ClampMin="0", ClampMax="0.99"))
+    float HookAnchorStartAlpha = 0.55f;
+
+    UPROPERTY(EditAnywhere, Category="Camera Settings|Hooked", meta=(ToolTip="旋回のイージング指数です。1は線形です。", ClampMin="1"))
+    float HookOrbitEase = 1.6f;
+
+    UPROPERTY(EditAnywhere, Category="Camera Settings|Hooked", meta=(ToolTip="俯角のイージング指数です。1は線形です。", ClampMin="1"))
+    float HookPitchEase = 2.0f;
+
+    UPROPERTY(EditAnywhere, Category="Camera Settings|Hooked", meta=(ToolTip="位置のイージング指数です。1は線形です。", ClampMin="1"))
+    float HookPositionEase = 2.0f;
+
+    UPROPERTY(EditAnywhere, Category="Camera Settings|Hooked", meta=(ToolTip="通常視点からの補間時間（秒）です。", ClampMin="0"))
+    float HookBlendInTime = 0.25f;
+
+    UPROPERTY(EditAnywhere, Category="Camera Settings|Hooked", meta=(ToolTip="演出のFOV（度）です。0は通常のFOVを使います。", ClampMin="0", ClampMax="170"))
+    float HookFieldOfView = 0.0f;
+
 private:
     UPROPERTY()
     UCameraComponent* CameraComponent = nullptr;
+
+    friend class UHookedCameraModifier;
+
+    UPROPERTY(Transient)
+    TObjectPtr<UHookedCameraModifier> HookModifier;
+
+    TWeakObjectPtr<APlayerController> HookController;
+    TWeakObjectPtr<APlayerCameraManager> HookManager;
+    FVector HookOrigin = FVector::ZeroVector;
+    double HookStartedAt = 0.0;
+    float HookDuration = 0.0f;
+    TOptional<double> HookStartYaw;
+
+    bool CanShowHookedCamera() const;
+    void ApplyHookedCamera(FMinimalViewInfo& View);
 
     float FOVVelocity = 0.0f;
     TOptional<float> ChargeStartFOV;

@@ -1,6 +1,10 @@
 #include "CameraStateComponent.h"
 #include "Camera/CameraComponent.h"
-#include "GameFramework/Actor.h"
+#include "Camera/PlayerCameraManager.h"
+#include "Engine/World.h"
+#include "GameFramework/Pawn.h"
+#include "GameFramework/PlayerController.h"
+#include "HookedCameraModifier.h"
 
 UCameraStateComponent::UCameraStateComponent()
 {
@@ -29,6 +33,126 @@ void UCameraStateComponent::BeginPlay()
     }
 }
 
+
+void UCameraStateComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
+{
+    ResetHookedCamera();
+    Super::EndPlay(EndPlayReason);
+}
+
+void UCameraStateComponent::SetHookedCamera(bool bHooked, float Duration)
+{
+    if (!bHooked)
+    {
+        ResetHookedCamera();
+        return;
+    }
+
+    if (HookModifier || !GetWorld() || !FMath::IsFinite(Duration) || Duration <= 0.0f)
+    {
+        return;
+    }
+
+    APawn* Pawn = Cast<APawn>(GetOwner());
+    APlayerController* Controller = Pawn ? Cast<APlayerController>(Pawn->GetController()) : nullptr;
+    if (!Controller || !Controller->IsLocalController() || Controller->GetPawn() != Pawn
+        || Controller->GetViewTarget() != Pawn || !Controller->PlayerCameraManager)
+    {
+        return;
+    }
+
+    HookModifier = Cast<UHookedCameraModifier>(
+        Controller->PlayerCameraManager->AddNewCameraModifier(UHookedCameraModifier::StaticClass()));
+    if (!HookModifier)
+    {
+        return;
+    }
+
+    HookController = Controller;
+    HookManager = Controller->PlayerCameraManager;
+    HookOrigin = Pawn->GetActorLocation();
+    HookStartedAt = GetWorld()->GetTimeSeconds();
+    HookDuration = Duration;
+    HookStartYaw.Reset();
+    HookModifier->CameraState = this;
+    Controller->SetIgnoreLookInput(true);
+}
+
+void UCameraStateComponent::ResetHookedCamera()
+{
+    if (!HookModifier)
+    {
+        return;
+    }
+
+    HookModifier->CameraState.Reset();
+    APlayerController* Controller = HookController.Get();
+    if (Controller)
+    {
+        Controller->SetIgnoreLookInput(false);
+    }
+    if (APlayerCameraManager* Manager = HookManager.Get())
+    {
+        Manager->RemoveCameraModifier(HookModifier);
+        if (Controller && Controller->GetViewTarget() == GetOwner())
+        {
+            Manager->SetGameCameraCutThisFrame();
+        }
+    }
+
+    HookModifier = nullptr;
+    HookController.Reset();
+    HookManager.Reset();
+    HookStartYaw.Reset();
+}
+
+bool UCameraStateComponent::CanShowHookedCamera() const
+{
+    const APlayerController* Controller = HookController.Get();
+    const AActor* Owner = GetOwner();
+    return Controller && Owner && Controller->IsLocalController() && Controller->GetPawn() == Owner
+        && Controller->GetViewTarget() == Owner && HookManager.IsValid()
+        && Controller->PlayerCameraManager == HookManager.Get();
+}
+
+void UCameraStateComponent::ApplyHookedCamera(FMinimalViewInfo& View)
+{
+    if (!CanShowHookedCamera())
+    {
+        return;
+    }
+
+    const FVector FishLocation = GetOwner()->GetActorLocation();
+    if (!HookStartYaw.IsSet())
+    {
+        const FVector Offset = View.Location - FishLocation;
+        HookStartYaw = Offset.SizeSquared2D() > UE_SMALL_NUMBER
+            ? Offset.Rotation().Yaw : View.Rotation.Yaw + 180.0;
+    }
+
+    const float Elapsed = static_cast<float>(GetWorld()->GetTimeSeconds() - HookStartedAt);
+    const float Progress = FMath::Clamp(Elapsed / HookDuration, 0.0f, 1.0f);
+    const float Orbit = FMath::InterpEaseInOut(0.0f, HookOrbitDegrees, Progress, HookOrbitEase);
+    const float Pitch = FMath::InterpEaseInOut(HookStartDepression, HookEndDepression, Progress, HookPitchEase);
+    const double Yaw = HookStartYaw.GetValue() + (bHookCounterClockwise ? -Orbit : Orbit);
+
+    const float AnchorProgress = FMath::Clamp(
+        (Progress - HookAnchorStartAlpha) / (1.0f - HookAnchorStartAlpha), 0.0f, 1.0f);
+    const FVector PassFocus = HookOrigin + FVector(0.0, 0.0, HookPassFocusHeight);
+    const FVector Focus = FMath::InterpEaseInOut(FishLocation, PassFocus, AnchorProgress, HookPositionEase);
+    const FVector Location = Focus + FRotator(Pitch, Yaw, 0.0).Vector() * HookCameraDistance + HookCameraOffset;
+    const FQuat Rotation = (Focus - Location).Rotation().Quaternion();
+
+    const float Blend = HookBlendInTime > 0.0f
+        ? FMath::SmoothStep(0.0f, HookBlendInTime, Elapsed) : 1.0f;
+    View.Location = FMath::Lerp(View.Location, Location, Blend);
+    View.Rotation = FQuat::Slerp(View.Rotation.Quaternion(), Rotation, Blend).Rotator();
+    if (HookFieldOfView > 0.0f)
+    {
+        View.FOV = FMath::Lerp(View.FOV, HookFieldOfView, Blend);
+    }
+}
+
 void UCameraStateComponent::TickComponent(
     float DeltaTime,
     ELevelTick TickType,
@@ -36,6 +160,11 @@ void UCameraStateComponent::TickComponent(
 )
 {
     Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
+
+    if (HookModifier && !CanShowHookedCamera())
+    {
+        ResetHookedCamera();
+    }
 
     if (!CameraComponent)
     {

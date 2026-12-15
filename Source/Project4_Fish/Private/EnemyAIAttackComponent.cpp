@@ -121,7 +121,6 @@ bool UEnemyAIAttackComponent::StartDashAttack(
 
 
     bIsAttacking = true;
-    bIsCharging = true;
     bIsDashing = false;
 
 
@@ -161,6 +160,7 @@ bool UEnemyAIAttackComponent::StartDashAttack(
     }
 
 
+    SetChargingState(true);
     return true;
 }
 
@@ -244,7 +244,6 @@ void UEnemyAIAttackComponent::ClearDashAttackState()
     SetAttackCollisionEnabled(false);
 
     bIsAttacking = false;
-    bIsCharging = false;
     bIsDashing = false;
 
     CurrentTargetActor = nullptr;
@@ -253,6 +252,22 @@ void UEnemyAIAttackComponent::ClearDashAttackState()
     CurrentDamageAmount = 0.0f;
     bChargingTunaDash = false;
     bTunaChargeHasTarget = false;
+    SetChargingState(false);
+}
+
+void UEnemyAIAttackComponent::SetChargingState(bool bNewCharging)
+{
+    if (bIsCharging == bNewCharging)
+    {
+        return;
+    }
+
+    bIsCharging = bNewCharging;
+    const AActor* Owner = GetOwner();
+    if (Owner && Owner->HasAuthority())
+    {
+        OnChargeStateChanged.Broadcast(bIsCharging);
+    }
 }
 
 
@@ -403,8 +418,8 @@ void UEnemyAIAttackComponent::ReleaseDashAttack()
         return;
     }
 
-    bIsCharging = false;
     bIsDashing = true;
+    SetChargingState(false);
 
 
     // =========================================================
@@ -553,7 +568,6 @@ void UEnemyAIAttackComponent::FinishDashAttack()
     SetAttackCollisionEnabled(false);
 
     bIsAttacking = false;
-    bIsCharging = false;
     bIsDashing = false;
 
     CurrentTargetActor = nullptr;
@@ -600,6 +614,8 @@ void UEnemyAIAttackComponent::FinishDashAttack()
             }
         }
     }
+
+    SetChargingState(false);
 
     if (bWasNormalDash && GetOwner() && GetOwner()->HasAuthority())
     {
