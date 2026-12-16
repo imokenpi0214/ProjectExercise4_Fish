@@ -12,6 +12,7 @@ class UPrimitiveComponent;
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE(FOnAINormalDashReleased);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE(FOnAINormalDashEnded);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnAIChargeStateChanged, bool, bIsCharging);
 
 
 /**
@@ -53,6 +54,9 @@ public:
 
     UPROPERTY(BlueprintAssignable, Category="AI|Attack", meta=(ToolTip="通常ダッシュの終了、または通常ダッシュ・チャージのキャンセルで通常速度を復元した後、サーバーで一度通知します。"))
     FOnAINormalDashEnded OnNormalDashEnded;
+
+    UPROPERTY(BlueprintAssignable, Category="AI|Attack", meta=(ToolTip="NPCのチャージ状態が変化したときにサーバーで通知します。通常ダッシュとマグロのチャージを含みます。"))
+    FOnAIChargeStateChanged OnChargeStateChanged;
 
 
 protected:
@@ -351,6 +355,7 @@ private:
     void ReleaseDashAttack();
     void ReleaseTunaDash();
     void ClearDashAttackState();
+    void SetChargingState(bool bNewCharging);
     bool IsWallStunned() const;
 
 
