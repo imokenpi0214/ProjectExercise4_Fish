@@ -10,6 +10,12 @@ bool UBattleRuleLibrary::IsListenServerHost(const APlayerController* Controller)
 
 bool UBattleRuleLibrary::HasLivingHumanOpponent(const APlayerController* Controller, const TArray<AActor*>& LivingParticipants)
 {
+    // The last survivor stays in the roster after the match has ended.
+    if (LivingParticipants.Num() <= 1)
+    {
+        return false;
+    }
+
     return LivingParticipants.ContainsByPredicate([Controller](const AActor* Participant)
     {
         const auto* Pawn = Cast<APawn>(Participant);
