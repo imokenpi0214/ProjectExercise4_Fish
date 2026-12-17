@@ -21,6 +21,9 @@ public:
     UFUNCTION(BlueprintCallable, Category="Combat Impact")
     static void ReportCombatImpact(AActor* Victim, AActor* Attacker, bool bFinishingHit);
 
+    UFUNCTION(BlueprintCallable, Category="Combat Impact")
+    static void ReportDamageImpact(AActor* Victim, AActor* Attacker, double Damage, double HealthBeforeHit);
+
     UFUNCTION(BlueprintPure, Category="Combat Impact")
     static double GetKnockoutCameraRemaining(APlayerController* Controller);
 
@@ -28,6 +31,8 @@ public:
     virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 
 private:
+    static void PresentImpact(AActor* Victim, AActor* Attacker, bool bFinishingHit, double AppliedDamage);
+
     UFUNCTION(Client, Reliable)
     void ClientPresentCombatImpact(APawn* Victim, APawn* Attacker, bool bFinishingHit,
                                    float Duration);
@@ -41,6 +46,12 @@ private:
 
     UPROPERTY(EditDefaultsOnly, Category="Combat Impact", meta=(ClampMin="0.05"))
     float KnockoutSeconds = 1.08f;
+
+    UPROPERTY(EditDefaultsOnly, Category="Combat Impact|Hit Stop", meta=(ClampMin="1"))
+    float DamageForFullHitStop = 100.0f;
+
+    UPROPERTY(EditDefaultsOnly, Category="Combat Impact|Hit Stop", meta=(ClampMin="0.05", ClampMax="1.0"))
+    float LightHitDurationMultiplier = 0.25f;
 
     UPROPERTY(EditDefaultsOnly, Category="Combat Impact", meta=(ClampMin="0.001", ClampMax="1"))
     float HitTimeScale = 0.035f;

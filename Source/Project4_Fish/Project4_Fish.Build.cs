@@ -24,7 +24,7 @@ public class Project4_Fish : ModuleRules
 			"OnlineSubsystemUtils",
 		});
 
-		PrivateDependencyModuleNames.AddRange(new string[] { "Paper2D", "UMG" });
+		PrivateDependencyModuleNames.AddRange(new string[] { "Paper2D", "UMG", "SlateCore" });
 
 		// Uncomment if you are using Slate UI
 		// PrivateDependencyModuleNames.AddRange(new string[] { "Slate", "SlateCore" });

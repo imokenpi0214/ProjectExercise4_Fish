@@ -39,6 +39,21 @@ UCombatImpactComponent::UCombatImpactComponent()
 
 void UCombatImpactComponent::ReportCombatImpact(AActor* Victim, AActor* Attacker, bool bFinishingHit)
 {
+    PresentImpact(Victim, Attacker, bFinishingHit, -1.0);
+}
+
+void UCombatImpactComponent::ReportDamageImpact(AActor* Victim, AActor* Attacker, double Damage, double HealthBeforeHit)
+{
+    if (!FMath::IsFinite(Damage) || !FMath::IsFinite(HealthBeforeHit) || Damage <= 0.0 || HealthBeforeHit <= 0.0)
+    {
+        return;
+    }
+    const double AppliedDamage = FMath::Min(Damage, HealthBeforeHit);
+    PresentImpact(Victim, Attacker, Damage >= HealthBeforeHit, AppliedDamage);
+}
+
+void UCombatImpactComponent::PresentImpact(AActor* Victim, AActor* Attacker, bool bFinishingHit, double AppliedDamage)
+{
     auto* VictimPawn = Cast<APawn>(Victim);
     auto* AttackerPawn = Cast<APawn>(Attacker);
     if (!IsValid(VictimPawn) || !IsValid(AttackerPawn) || VictimPawn == AttackerPawn ||
@@ -54,7 +69,14 @@ void UCombatImpactComponent::ReportCombatImpact(AActor* Victim, AActor* Attacker
     {
         Settings = GetDefault<UCombatImpactComponent>();
     }
-    const float Duration = FMath::Max(0.01f, bFinishingHit ? Settings->KnockoutSeconds : Settings->HitSeconds);
+    const float FullDuration = bFinishingHit ? Settings->KnockoutSeconds : Settings->HitSeconds;
+    const float DamageWeight = AppliedDamage < 0.0 ? 1.0f :
+        FMath::Clamp(static_cast<float>(AppliedDamage / FMath::Max(1.0f, Settings->DamageForFullHitStop)), 0.0f, 1.0f);
+    const float LightMultiplier = FMath::Clamp(Settings->LightHitDurationMultiplier, 0.05f, 1.0f);
+    const float MinimumDuration = bFinishingHit
+        ? FMath::Min(FullDuration, FMath::Max(FullDuration * LightMultiplier, Settings->HitSeconds))
+        : FullDuration * LightMultiplier;
+    const float Duration = FMath::Max(0.01f, FMath::Lerp(MinimumDuration, FullDuration, DamageWeight));
     const float TimeScale = FMath::Clamp(Settings->HitTimeScale, 0.001f, 1.0f);
     const float KnockbackSpeed = Settings->KnockbackSpeed * Settings->KnockbackMultiplier;
     const FVector Knockback = bFinishingHit ? FVector::ZeroVector :

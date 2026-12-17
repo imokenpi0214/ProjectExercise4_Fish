@@ -1,4 +1,5 @@
 #include "BattleRankDigitArt.h"
+#include "BattleNumberArt.h"
 
 #include "Components/Image.h"
 #include "Components/SizeBox.h"
@@ -21,31 +22,18 @@ TArray<UTexture2D*> UBattleRankDigitArt::GetRankDigitTextures(int32 Rank) const
         return {};
     }
 
-    TArray<UTexture2D*> Result;
-    for (const TCHAR Digit : FString::FromInt(Rank))
+    TArray<UTexture2D*> Digits;
+    for (const auto& Texture : GrayDigits)
     {
-        Result.Add(GrayDigits[Digit - TEXT('0')]);
+        Digits.Add(Texture.Get());
     }
-    return Result;
+    return UBattleNumberArtLibrary::GetNumberDigitTextures(Rank, Digits);
 }
 
 void UBattleRankDigitStrip::SetRankDigitImages(const TArray<UTexture2D*>& Textures, UWidget* PendingLabel, USizeBox* Frame)
 {
-    ClearChildren();
     constexpr float Height = 132.0f;
-    float Width = 0.0f;
-    for (UTexture2D* Texture : Textures)
-    {
-        if (Texture && Texture->GetSizeY() > 0)
-        {
-            auto* Digit = NewObject<UImage>(this);
-            Digit->SetBrushFromTexture(Texture, true);
-            const float DigitWidth = Height * Texture->GetSizeX() / Texture->GetSizeY();
-            Width += DigitWidth;
-
-            AddChildToHorizontalBox(Digit);
-        }
-    }
+    const float Width = UBattleNumberDigitStrip::FillDigitStrip(*this, Textures, Height, 0.f, true);
 
     const bool HasDigits = GetChildrenCount() > 0;
     SetVisibility(HasDigits ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
