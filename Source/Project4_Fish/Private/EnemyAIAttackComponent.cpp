@@ -58,6 +58,16 @@ bool UEnemyAIAttackComponent::StartDashAttack(
     }
 
 
+    auto* Brain = OwnerActor->FindComponentByClass<UEnemyAIBrainComponent>();
+    const auto Reject = [Brain](const TCHAR* Reason)
+    {
+        if (Brain)
+        {
+            Brain->LogDashDecision(Reason, true);
+        }
+        return false;
+    };
+
     if (!OwnerCharacter)
     {
         OwnerCharacter =
@@ -67,7 +77,7 @@ bool UEnemyAIAttackComponent::StartDashAttack(
 
     if (!IsDashMovementEnabled(OwnerCharacter))
     {
-        return false;
+        return Reject(TEXT("charge rejected: movement disabled"));
     }
 
     if (
@@ -75,7 +85,7 @@ bool UEnemyAIAttackComponent::StartDashAttack(
         && !IsValid(TargetActor)
     )
     {
-        return false;
+        return Reject(TEXT("charge rejected: no target"));
     }
 
     /*
@@ -96,15 +106,17 @@ bool UEnemyAIAttackComponent::StartDashAttack(
      */
 
 
-    if (bIsAttacking || bIsTunaDashActive || IsWallStunned() || !GetWorld())
+    const float EffectiveChargeTime = Brain ? Brain->ResolveChargeDuration(ChargeTime) : ChargeTime;
+    if (bIsAttacking || bIsTunaDashActive || IsWallStunned() || !GetWorld() ||
+        !FMath::IsFinite(EffectiveChargeTime) || EffectiveChargeTime <= 0.0f)
     {
-        return false;
+        return Reject(TEXT("charge rejected: already active, wall stun, world or charge duration"));
     }
 
-    const auto* Brain = OwnerActor->FindComponentByClass<UEnemyAIBrainComponent>();
-    if (Brain && Brain->IsDashBlockedForRecovery())
+    if (Brain && (Brain->CurrentMode == EEnemyAIMode::Devour ||
+        Brain->IsBattleActionBlocked() || Brain->IsDashBlockedForRecovery()))
     {
-        return false;
+        return Reject(TEXT("charge rejected: Devour, battle lifecycle or recovery"));
     }
 
     const bool bTuna = OwnerActor->Implements<UAITunaDashInterface>()
@@ -112,7 +124,7 @@ bool UEnemyAIAttackComponent::StartDashAttack(
     if (bTuna && ((TargetActor && !IsValid(TargetActor))
         || !IAITunaDashInterface::Execute_CanStartAITunaDash(OwnerActor)))
     {
-        return false;
+        return Reject(TEXT("charge rejected: Tuna ability conditions"));
     }
 
     bChargingTunaDash = bTuna;
@@ -154,13 +166,21 @@ bool UEnemyAIAttackComponent::StartDashAttack(
                 ChargeTimerHandle,
                 this,
                 &UEnemyAIAttackComponent::ReleaseDashAttack,
-                ChargeTime,
+                EffectiveChargeTime,
                 false
             );
     }
 
 
+    if (Brain)
+    {
+        Brain->BeginMovingCharge(ChargeTimerHandle);
+    }
     SetChargingState(true);
+    if (Brain && bIsCharging)
+    {
+        Brain->ApplyMovingChargeSpeed();
+    }
     return true;
 }
 
@@ -252,6 +272,13 @@ void UEnemyAIAttackComponent::ClearDashAttackState()
     CurrentDamageAmount = 0.0f;
     bChargingTunaDash = false;
     bTunaChargeHasTarget = false;
+    if (AActor* Owner = GetOwner())
+    {
+        if (auto* Brain = Owner->FindComponentByClass<UEnemyAIBrainComponent>())
+        {
+            Brain->ConsumePlannedDashHeading();
+        }
+    }
     SetChargingState(false);
 }
 
@@ -263,7 +290,14 @@ void UEnemyAIAttackComponent::SetChargingState(bool bNewCharging)
     }
 
     bIsCharging = bNewCharging;
-    const AActor* Owner = GetOwner();
+    AActor* Owner = GetOwner();
+    if (!bNewCharging && Owner)
+    {
+        if (auto* Brain = Owner->FindComponentByClass<UEnemyAIBrainComponent>())
+        {
+            Brain->RestoreMovingChargeSpeed();
+        }
+    }
     if (Owner && Owner->HasAuthority())
     {
         OnChargeStateChanged.Broadcast(bIsCharging);
@@ -334,6 +368,8 @@ void UEnemyAIAttackComponent::ReleaseTunaDash()
         return;
     }
 
+    auto* Brain = Owner->FindComponentByClass<UEnemyAIBrainComponent>();
+    const FVector Planned = Brain ? Brain->ConsumePlannedDashHeading() : FVector::ZeroVector;
     ClearDashAttackState();
     bIsTunaDashActive = true;
     const bool bStarted = IAITunaDashInterface::Execute_TryStartAITunaDash(Owner);
@@ -341,6 +377,11 @@ void UEnemyAIAttackComponent::ReleaseTunaDash()
     {
         CancelDashAttack();
         return;
+    }
+
+    if (bStarted && bIsTunaDashActive && Brain)
+    {
+        Brain->RecordDashRelease(Planned, Owner->GetActorForwardVector().GetSafeNormal2D());
     }
 
     // Movement-only until the Tuna hit handling is connected.
@@ -398,10 +439,17 @@ void UEnemyAIAttackComponent::ReleaseDashAttack()
      */
 
 
-    const auto* Brain = OwnerActor->FindComponentByClass<UEnemyAIBrainComponent>();
-    if (IsWallStunned() || (Brain && Brain->IsDashBlockedForRecovery()))
+    auto* Brain = OwnerActor->FindComponentByClass<UEnemyAIBrainComponent>();
+    if (IsWallStunned() || (Brain && (Brain->IsBattleActionBlocked() || Brain->IsDashBlockedForRecovery())))
     {
         ClearDashAttackState();
+        return;
+    }
+
+    if (Brain && Brain->IsPlannedReleaseBlocked(GetDashDirection(), CurrentTargetActor))
+    {
+        Brain->LogDashDecision(TEXT("release rejected: obstacle in launch corridor"), true);
+        CancelDashAttack();
         return;
     }
 
@@ -418,6 +466,7 @@ void UEnemyAIAttackComponent::ReleaseDashAttack()
         return;
     }
 
+    const FVector Planned = Brain ? Brain->ConsumePlannedDashHeading() : FVector::ZeroVector;
     bIsDashing = true;
     SetChargingState(false);
 
@@ -530,6 +579,10 @@ void UEnemyAIAttackComponent::ReleaseDashAttack()
         true,
         false
     );
+    if (Brain)
+    {
+        Brain->RecordDashRelease(Planned, DashDirection);
+    }
 
 
     // =========================================================
@@ -557,6 +610,10 @@ void UEnemyAIAttackComponent::ReleaseDashAttack()
     }
     if (bIsDashing)
     {
+        if (Brain)
+        {
+            Brain->SetDashSteeringTimer(DashTimerHandle);
+        }
         OnNormalDashReleased.Broadcast();
     }
 }

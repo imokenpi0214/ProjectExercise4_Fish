@@ -124,8 +124,22 @@ void UEnemyAIBrainComponent::TickComponent(
             : nullptr;
     }
 
+    RefreshFinalDuel();
+    if (IsBattleActionBlocked())
+    {
+        bRouteSampleValid = false;
+        bRouteHasSegment = false;
+        if (AIAttackComponent && (AIAttackComponent->IsAttacking() || AIAttackComponent->IsTunaDashActive()))
+        {
+            AIAttackComponent->StopDashForRecovery();
+        }
+        return;
+    }
+
     if (!CanRunMovementRecovery())
     {
+        bRouteSampleValid = false;
+        bRouteHasSegment = false;
         if (bRecoveringFromStuck)
         {
             FinishStuckRecovery(false);
@@ -166,6 +180,14 @@ void UEnemyAIBrainComponent::TickComponent(
         return;
     }
 
+    TickRouteProgress();
+    SampleDashOutcome();
+    if (AIAttackComponent && AIAttackComponent->IsCharging())
+    {
+        TickMovingCharge(DeltaTime);
+        return;
+    }
+
     if (bSpecialMovementActive || (AIAttackComponent &&
         (AIAttackComponent->IsAttacking() || AIAttackComponent->IsTunaDashActive())))
     {
@@ -182,12 +204,31 @@ void UEnemyAIBrainComponent::TickComponent(
                 Movement = EStuckMovement::Dash;
             }
         }
+        if (Movement == EStuckMovement::Dash || Movement == EStuckMovement::TunaDash)
+        {
+            TickDashSteering(DeltaTime, Movement == EStuckMovement::TunaDash);
+        }
         UpdateStuckDetection(Movement);
         DrawVisionConeDebug();
         return;
     }
 
     CleanupInvalidTargetReservations();
+    if (bPlanningFinalDuel)
+    {
+        SetAIMode(EEnemyAIMode::Attack);
+        if (TargetFishActor != FinalDuelOpponent.Get())
+        {
+            ReserveTargetActor(FinalDuelOpponent.Get());
+            NextDashPlan = 0.0;
+            SetNextDecisionTime(0.0f, 0.0f);
+        }
+    }
+
+    else if (bNPCStrategyEnabled)
+    {
+        TickNPCStrategy();
+    }
 
     switch (CurrentMode)
     {
@@ -219,11 +260,33 @@ void UEnemyAIBrainComponent::TickComponent(
         break;
     }
 
+    if (CurrentMode == EEnemyAIMode::Wander || CurrentMode == EEnemyAIMode::Flee ||
+        CurrentMode == EEnemyAIMode::GoToHook || CurrentMode == EEnemyAIMode::SpawnMove)
+    {
+        const bool bFollowingPath = OwnerAIController->GetMoveStatus() == EPathFollowingStatus::Moving;
+        if ((bHasSteeringTargetLocation || bFollowingPath || !PlanDirection.IsNearlyZero()) &&
+            (CurrentMode != EEnemyAIMode::GoToHook || !IsNearHook()))
+        {
+            FVector Goal = bHasSteeringTargetLocation ? SteeringTargetLocation :
+                (bFollowingPath ? OwnerAIController->GetImmediateMoveDestination() : PlanGoal);
+            if (CurrentMode == EEnemyAIMode::SpawnMove && IsValid(TargetGroupActor) && !bFollowingPath)
+            {
+                Goal = TargetGroupActor->GetActorLocation();
+            }
+            if (CurrentMode == EEnemyAIMode::GoToHook && IsHookTargetValid())
+            {
+                Goal = TargetHookActor->GetActorLocation();
+            }
+            AActor* Threat = CurrentMode == EEnemyAIMode::Flee ? GetFleeSourceActor() : nullptr;
+            TryPlannedDash(Goal, Threat, false, Threat != nullptr);
+        }
+    }
+
     const bool bDashNow = bSpecialMovementActive || (AIAttackComponent &&
         (AIAttackComponent->IsAttacking() || AIAttackComponent->IsTunaDashActive()));
     const bool bPathMoving = OwnerAIController->GetMoveStatus() == EPathFollowingStatus::Moving;
     const bool bHasSwimIntent = !bDashNow &&
-        ((bHasSteeringTargetLocation && bSteeringMovementRequested) || bPathMoving);
+        (((bHasSteeringTargetLocation || !PlanDirection.IsNearlyZero()) && bSteeringMovementRequested) || bPathMoving);
     UpdateStuckDetection(bHasSwimIntent ? EStuckMovement::Swim : EStuckMovement::None);
     if (bHasSwimIntent && !bRecoveringFromStuck && bUseForcedRecovery &&
         OwnerPawn->GetVelocity().SizeSquared2D() >= FMath::Square(100.0f))
@@ -241,9 +304,12 @@ void UEnemyAIBrainComponent::TickComponent(
     }
 
     bSteeringMovementRequested = false;
-    if (!bRecoveringFromStuck && !bDashNow && bHasSteeringTargetLocation)
+    if (!bRecoveringFromStuck && !bDashNow &&
+        (bHasSteeringTargetLocation || !PlanDirection.IsNearlyZero()))
     {
-        MoveForwardOnlyToLocation(SteeringTargetLocation, DeltaTime);
+        const FVector SteeringGoal = PlanDirection.IsNearlyZero() ? SteeringTargetLocation :
+            OwnerPawn->GetActorLocation() + PlanDirection * 650.0;
+        MoveForwardOnlyToLocation(SteeringGoal, DeltaTime);
     }
     else if (!bRecoveringFromStuck && !bDashNow && bPathMoving && bUseObstacleAvoidance)
     {
@@ -274,9 +340,14 @@ void UEnemyAIBrainComponent::SetAIMode(
     EEnemyAIMode NewMode
 )
 {
+    if (bPlanningFinalDuel && NewMode != EEnemyAIMode::Attack)
+    {
+        return;
+    }
+
     if (
         NewMode == EEnemyAIMode::GoToHook
-        && GetOwnerItemAmount() <= 0
+        && !bNPCStrategyEnabled && GetOwnerItemAmount() <= 0
     )
     {
         NewMode = EEnemyAIMode::Wander;
@@ -284,7 +355,7 @@ void UEnemyAIBrainComponent::SetAIMode(
 
     if (
         NewMode == EEnemyAIMode::Attack
-        && !CanEnterAttackMode()
+        && !CanEnterAttackMode() && !bPlanningFinalDuel
     )
     {
         if (CurrentMode == EEnemyAIMode::GoToHook)
@@ -319,6 +390,10 @@ void UEnemyAIBrainComponent::SetAIMode(
     }
 
     CurrentMode = NewMode;
+    bSpawnObjectivePassed = false;
+    PlanDirection = FVector::ZeroVector;
+    NextDashPlan = 0.0;
+    LastPursuitProgressAt = 0.0;
 
     SetNextDecisionTime(0.05f, 0.15f);
 
@@ -479,7 +554,7 @@ void UEnemyAIBrainComponent::SetHookTarget(
         return;
     }
 
-    if (GetOwnerItemAmount() <= 0)
+    if (!bNPCStrategyEnabled && GetOwnerItemAmount() <= 0)
     {
         TargetHookActor = nullptr;
         bWaitingForHook = false;
@@ -495,11 +570,18 @@ void UEnemyAIBrainComponent::SetHookTarget(
     if (!IsHookTargetValid())
     {
         TargetHookActor = nullptr;
-        bWaitingForHook = true;
-        bHasSteeringTargetLocation = false;
+        if (!bNPCStrategyEnabled || CurrentMode == EEnemyAIMode::GoToHook)
+        {
+            bWaitingForHook = true;
+            bHasSteeringTargetLocation = false;
+            SetAIMode(EEnemyAIMode::Wander);
+        }
 
-        SetAIMode(EEnemyAIMode::Wander);
+        return;
+    }
 
+    if (bNPCStrategyEnabled && CurrentMode != EEnemyAIMode::GoToHook)
+    {
         return;
     }
 
@@ -536,6 +618,21 @@ void UEnemyAIBrainComponent::NotifyPlanktonCollected()
     else
     {
         EatenPlanktonCount++;
+    }
+
+    RefreshFinalDuel();
+    if (bPlanningFinalDuel || IsBattleFinished())
+    {
+        return;
+    }
+
+    if (bNPCStrategyEnabled)
+    {
+        if (CurrentMode == EEnemyAIMode::SpawnMove)
+        {
+            SetAIMode(EEnemyAIMode::Devour);
+        }
+        return;
     }
 
     if (ShouldForceGoToHook())
@@ -580,6 +677,11 @@ void UEnemyAIBrainComponent::ResetAICarryState()
     LastNormalEscapeTime = -BIG_NUMBER;
 
     EatenPlanktonCount = 0;
+    bRouteSampleValid = false;
+    bRouteHasSegment = false;
+    bSpawnObjectivePassed = false;
+    RouteDashSuppressedUntil = 0.0;
+    StrategyHookRetryAfter = 0.0;
 
     bWaitingForHook = false;
 
@@ -619,6 +721,12 @@ void UEnemyAIBrainComponent::NotifyDamaged(
     AActor* OwnerActor = GetOwner();
 
     if (!OwnerActor || !OwnerActor->HasAuthority())
+    {
+        return;
+    }
+
+    RefreshFinalDuel();
+    if (bPlanningFinalDuel || IsBattleFinished())
     {
         return;
     }
@@ -722,6 +830,12 @@ void UEnemyAIBrainComponent::NotifyAttackHit(
     AActor* OwnerActor = GetOwner();
 
     if (!OwnerActor || !OwnerActor->HasAuthority())
+    {
+        return;
+    }
+
+    RefreshFinalDuel();
+    if (bPlanningFinalDuel || IsBattleFinished())
     {
         return;
     }
@@ -1061,7 +1175,7 @@ void UEnemyAIBrainComponent::TickWander(
         return;
     }
 
-    if (!bWaitingForHook)
+    if (!bNPCStrategyEnabled && !bWaitingForHook)
     {
         if (
             !IsAttackLocked()
@@ -1079,7 +1193,7 @@ void UEnemyAIBrainComponent::TickWander(
         FMath::FRand();
 
     WatchdogWanderWaitUntil = 0.0f;
-    if (RandomValue < 0.3f)
+    if (RandomValue < 0.1f && PlanDirection.IsNearlyZero())
     {
         if (OwnerAIController)
         {
@@ -1229,6 +1343,12 @@ void UEnemyAIBrainComponent::TickAttack(
 
     if (!CanEnterAttackMode())
     {
+        PlanDirection = FVector::ZeroVector;
+        if (bPlanningFinalDuel)
+        {
+            return;
+        }
+
         if (
             AIAttackComponent
             && AIAttackComponent->IsAttacking()
@@ -1259,36 +1379,6 @@ void UEnemyAIBrainComponent::TickAttack(
         bHasSteeringTargetLocation = false;
 
         return;
-    }
-
-    // =========================================================
-    // 攻撃命中後の退避ダッシュ予約
-    // =========================================================
-    //
-    // 元の攻撃ダッシュが終わったあと、
-    // ここへ来たタイミングで退避ダッシュを開始する。
-    // =========================================================
-
-    if (bPendingAttackRetreatDash)
-    {
-        bPendingAttackRetreatDash = false;
-
-        if (TryStartAttackRetreatDash())
-        {
-            return;
-        }
-    }
-
-    // =========================================================
-    // Attack退避ダッシュ継続
-    // =========================================================
-
-    if (bAttackRetreatDashSequenceActive)
-    {
-        if (TryContinueAttackRetreatDash())
-        {
-            return;
-        }
     }
 
     // =========================================================
@@ -1341,127 +1431,45 @@ void UEnemyAIBrainComponent::TickAttack(
     }
 
 
-    TargetLocation =
-        TargetFishActor->GetActorLocation();
-
-
-    // =========================================================
-    // 攻撃範囲内
-    // =========================================================
-
-    if (IsNearAttackTarget() && !IsDashBlockedForRecovery())
+    TargetLocation = TargetFishActor->GetActorLocation();
+    const double Now = GetWorld()->GetTimeSeconds();
+    const double Distance = FVector::Dist2D(OwnerPawn->GetActorLocation(), TargetLocation);
+    if (LastPursuitProgressAt == 0.0 || PlanSubject.Get() != TargetFishActor ||
+        Distance + 100.0 < BestPursuitDistance)
     {
-        // -----------------------------------------------------
-        // 正面に捉える
-        // -----------------------------------------------------
-
-        if (
-            bAimBeforeAttack
-            && !IsTargetInAttackAngle()
-        )
+        LastPursuitProgressAt = Now;
+        BestPursuitDistance = Distance;
+    }
+    if (Now - LastPursuitProgressAt > 6.0)
+    {
+        LastPursuitProgressAt = Now;
+        BestPursuitDistance = Distance;
+        NextDashPlan = 0.0;
+        if (!bPlanningFinalDuel)
         {
-            SteeringTargetLocation =
-                TargetLocation;
-
-            bHasSteeringTargetLocation =
-                true;
-
-            SetNextDecisionTime(
-                AttackThinkIntervalMin,
-                AttackThinkIntervalMax
-            );
-
+            ReleaseCurrentTargetActor();
+            bHasSteeringTargetLocation = false;
+            ReturnFromAttack();
             return;
         }
-
-
-        // -----------------------------------------------------
-        // 移動停止
-        // -----------------------------------------------------
-
-        if (OwnerAIController)
-        {
-            OwnerAIController->StopMovement();
-        }
-
-        bHasSteeringTargetLocation = false;
-
-
-        // -----------------------------------------------------
-        // ダッシュ攻撃開始
-        // -----------------------------------------------------
-
-        if (AIAttackComponent)
-        {
-            const bool bStarted =
-                AIAttackComponent->StartDashAttack(
-                    TargetFishActor
-                );
-
-
-            if (bStarted)
-            {
-                // =================================================
-                // 攻撃を「行った」ので飽きを加算
-                //
-                // 命中したかどうかは関係ない。
-                // StartDashAttack成功時点で1回として数える。
-                // =================================================
-
-                if (TryCancelAttackByBoredom())
-                {
-                    return;
-                }
-
-
-                SetNextDecisionTime(
-                    1.0f,
-                    1.2f
-                );
-
-                return;
-            }
-        }
-
-
-        // -----------------------------------------------------
-        // 攻撃開始失敗
-        // -----------------------------------------------------
-
-        FinishAttackTemporarily();
-
-        return;
+        // In a duel, keep the only opponent and rebuild the swim route.
+        OwnerAIController->StopMovement();
     }
 
-
-    // =========================================================
-    // 攻撃範囲外
-    // =========================================================
-
-    const bool bMoved =
-        MoveByARuleToLocation(
-            TargetLocation
-        );
-
-
-    if (bMoved)
+    if (TryPlannedDash(TargetLocation, TargetFishActor, true, false))
     {
-        SetNextDecisionTime(
-            AttackThinkIntervalMin,
-            AttackThinkIntervalMax
-        );
+        if (!bPlanningFinalDuel && TryCancelAttackByBoredom())
+        {
+            return;
+        }
     }
-    else
+    else if (PlanDirection.IsNearlyZero() && !MoveByARuleToLocation(TargetLocation))
     {
-        ReleaseCurrentTargetActor();
-
-        bHasSteeringTargetLocation = false;
-
-        SetNextDecisionTime(
-            0.2f,
-            0.4f
-        );
+        // Keep an intent so the existing obstacle avoidance and stuck recovery can take over.
+        SteeringTargetLocation = TargetLocation;
+        bHasSteeringTargetLocation = true;
     }
+    SetNextDecisionTime(DashPlanInterval * 0.85f, DashPlanInterval * 1.15f);
 }
 
 
@@ -1539,7 +1547,7 @@ void UEnemyAIBrainComponent::TickGoToHook(
         return;
     }
 
-    if (GetOwnerItemAmount() <= 0)
+    if (!bNPCStrategyEnabled && GetOwnerItemAmount() <= 0)
     {
         TargetHookActor = nullptr;
         bWaitingForHook = false;
@@ -1588,7 +1596,7 @@ void UEnemyAIBrainComponent::TickGoToHook(
         return;
     }
 
-    if (CanEnterAttackMode())
+    if (!bNPCStrategyEnabled && CanEnterAttackMode())
     {
         if (TryAttackDuringGoToHook())
         {
@@ -2078,7 +2086,7 @@ bool UEnemyAIBrainComponent::IsNearTargetLocation() const
             TargetLocation
         );
 
-    return Distance <= TargetReachedDistance;
+    return Distance <= TargetReachedDistance || bSpawnObjectivePassed || HasPassedRoutePoint(TargetLocation, TargetReachedDistance);
 }
 
 
@@ -2329,6 +2337,11 @@ AActor* UEnemyAIBrainComponent::FindNearestAttackTarget() const
 
 bool UEnemyAIBrainComponent::IsTargetFishValid() const
 {
+    if (bPlanningFinalDuel)
+    {
+        return FinalDuelOpponent.IsValid() && TargetFishActor == FinalDuelOpponent.Get();
+    }
+
     return IsValidAttackCandidate(TargetFishActor);
 }
 
@@ -2442,7 +2455,7 @@ void UEnemyAIBrainComponent::ReturnFromAttack()
 
     bHasSteeringTargetLocation = false;
 
-    if (bReturnToGoToHookAfterAttack)
+    if (!bNPCStrategyEnabled && bReturnToGoToHookAfterAttack)
     {
         SetAIMode(EEnemyAIMode::GoToHook);
         return;
@@ -2646,6 +2659,11 @@ ENPCFishPurchaseDecision UEnemyAIBrainComponent::ChooseNPCFish(
 
 void UEnemyAIBrainComponent::TryChangeFishOnAttackMode()
 {
+    if (bNPCStrategyEnabled)
+    {
+        return;
+    }
+
     const float Chance = AILevel == EEnemyAILevel::Strong ? StrongFishChangeChance : WeakFishChangeChance;
     if (CanChooseNPCFish(false) && TryChance(Chance))
     {
@@ -3618,7 +3636,7 @@ bool UEnemyAIBrainComponent::TickStuckWatchdog(float DeltaTime)
         return false;
     }
 
-    if (bCharging && Now - WatchdogChargeStartedTime <= FMath::Max(0.0f, AIAttackComponent->ChargeTime) + 0.25f)
+    if (bCharging && Now - WatchdogChargeStartedTime <= FMath::Max(0.0f, ResolveChargeDuration(AIAttackComponent->ChargeTime)) + 0.25f)
     {
         return false;
     }
@@ -3910,9 +3928,7 @@ bool UEnemyAIBrainComponent::MoveByARuleAwayFromActor(
 
 bool UEnemyAIBrainComponent::ShouldForceGoToHook() const
 {
-    return
-        GetOwnerItemAmount()
-        >= ForceGoToHookPlanktonCount;
+    return !bNPCStrategyEnabled && GetOwnerItemAmount() >= ForceGoToHookPlanktonCount;
 }
 
 
@@ -4009,7 +4025,7 @@ void UEnemyAIBrainComponent::RequestActiveHookSearch()
         return;
     }
 
-    if (GetOwnerItemAmount() <= 0)
+    if (!bNPCStrategyEnabled && GetOwnerItemAmount() <= 0)
     {
         TargetHookActor = nullptr;
         bWaitingForHook = false;
@@ -4432,7 +4448,8 @@ bool UEnemyAIBrainComponent::MoveForwardOnlyToLocation(
         return false;
     }
 
-    const bool bOnlyAiming = CurrentMode == EEnemyAIMode::Attack &&
+    const bool bCharging = AIAttackComponent && AIAttackComponent->IsCharging();
+    const bool bOnlyAiming = !bCharging && PlanDirection.IsNearlyZero() && CurrentMode == EEnemyAIMode::Attack &&
         bAimBeforeAttack && IsTargetFishValid() && IsNearAttackTarget() && !IsTargetInAttackAngle();
     bSteeringMovementRequested = !bOnlyAiming;
 
@@ -4474,7 +4491,7 @@ bool UEnemyAIBrainComponent::MoveForwardOnlyToLocation(
             CurrentYawRotation,
             TargetYawRotation,
             DeltaTime,
-            TurnInterpSpeed
+            bCharging ? 25.0f : TurnInterpSpeed
         );
 
     OwnerPawn->SetActorRotation(NewRotation);
@@ -4488,6 +4505,10 @@ bool UEnemyAIBrainComponent::MoveForwardOnlyToLocation(
         );
 
     float MoveScale = ForwardMoveInputScale;
+    if (!bCharging && CurrentMode == EEnemyAIMode::GoToHook && IsNearHook())
+    {
+        MoveScale *= FMath::Clamp(ToGoal.Size2D() / FMath::Max(1.0f, HookReachedDistance), 0.2, 1.0);
+    }
 
     if (bSlowDownWhenTurning && DeltaYaw >= SlowDownTurnAngle)
     {
@@ -4495,7 +4516,8 @@ bool UEnemyAIBrainComponent::MoveForwardOnlyToLocation(
     }
 
     if (
-        CurrentMode == EEnemyAIMode::Attack
+        !bCharging && PlanDirection.IsNearlyZero()
+        && CurrentMode == EEnemyAIMode::Attack
         && bAimBeforeAttack
         && IsTargetFishValid()
         && IsNearAttackTarget()
@@ -4512,10 +4534,12 @@ bool UEnemyAIBrainComponent::MoveForwardOnlyToLocation(
         return true;
     }
 
-    OwnerPawn->AddMovementInput(
-        OwnerPawn->GetActorForwardVector(),
-        MoveScale
-    );
+    const ACharacter* Character = Cast<ACharacter>(OwnerPawn);
+    const auto* Movement = Character ? Character->GetCharacterMovement() : nullptr;
+    if (!bCharging || (Movement && Movement->MaxWalkSpeed > 0.0f))
+    {
+        OwnerPawn->AddMovementInput(OwnerPawn->GetActorForwardVector(), MoveScale);
+    }
 
     return true;
 }
@@ -4592,51 +4616,6 @@ void UEnemyAIBrainComponent::TryStartModeEntryDash(
         ResetAttackRetreatDash();
     }
 
-    switch (EnteredMode)
-    {
-        case EEnemyAIMode::SpawnMove:
-        {
-            TryStartSpawnMoveDash();
-            break;
-        }
-
-
-        case EEnemyAIMode::Devour:
-        {
-            TryStartDevourDash();
-            break;
-        }
-
-
-        case EEnemyAIMode::Flee:
-        {
-            TryStartFleeDash();
-            break;
-        }
-
-
-        case EEnemyAIMode::Attack:
-        {
-            // Attackへ入った瞬間には退避しない。
-            // 退避ダッシュは、
-            // 「同じ魚への攻撃継続」が決まった時だけ行う。
-            break;
-        }
-
-
-        case EEnemyAIMode::GoToHook:
-        {
-            TryStartGoToHookDash();
-            break;
-        }
-
-
-        case EEnemyAIMode::Wander:
-        default:
-        {
-            break;
-        }
-    }
 }
 
 

@@ -51,6 +51,39 @@ struct FNPCFishPurchaseCandidate
     bool bOwned = false;
 };
 
+USTRUCT(BlueprintType, meta=(ToolTip="NPCの帰還・購入評価に使う魚種データです。価格と性能は現在のDataTableから渡します。"))
+struct FNPCStrategyFish
+{
+    GENERATED_BODY()
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Strategy", meta=(ToolTip="魚種を特定するDT_FishDataの行名です。"))
+    FName FishId = NAME_None;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Strategy", meta=(ToolTip="再購入にも適用する正規価格（UoPay）です。"))
+    int32 Price = 0;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Strategy", meta=(ToolTip="この魚種の最大HP。帰還後はこのHPで評価します。"))
+    float MaxHP = 0.0f;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Strategy", meta=(ToolTip="プランクトンを持たないときの通常速度（cm/秒）です。"))
+    float SwimSpeed = 0.0f;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Strategy", meta=(ToolTip="魚種のダッシュ最高速度（cm/秒）です。"))
+    float DashSpeed = 0.0f;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Strategy", meta=(ToolTip="攻撃力補正などを適用した魚種の最大攻撃力です。"))
+    float MaxAttack = 0.0f;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Strategy", meta=(ToolTip="魚種のチャージ完了時間（秒）です。"))
+    float ChargeSeconds = 0.0f;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Strategy", meta=(ClampMin="0", ClampMax="1", ToolTip="固有能力の戦闘価値（0～1）。大きいほど戦闘向けとして評価します。"))
+    float AbilityValue = 0.0f;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Strategy", meta=(ClampMin="0", ClampMax="1", ToolTip="強奪などの資金形成能力の価値（0～1）。大きいほど序盤の購入候補になりやすくなります。"))
+    float EconomyValue = 0.0f;
+};
+
 DECLARE_DYNAMIC_MULTICAST_DELEGATE(FOnOwnedFishSwitchRequested);
 
 class AAIController;
@@ -277,9 +310,87 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI", meta=(ToolTip="現在のAIモードです。実行中の遷移にはSetAIModeを使用します。"))
     EEnemyAIMode CurrentMode = EEnemyAIMode::Wander;
 
+    bool IsBattleFinished() const;
+    bool IsBattleActionBlocked() const;
+    void LogDashDecision(const TCHAR* Decision, bool bImmediate = false);
+    float ResolveChargeDuration(float Fallback) const;
+    void BeginMovingCharge(FTimerHandle Timer);
+    void ApplyMovingChargeSpeed();
+    void RestoreMovingChargeSpeed();
+    bool IsPlannedReleaseBlocked(const FVector& Direction, const AActor* Target) const;
+    FVector ConsumePlannedDashHeading();
+    void RecordDashRelease(const FVector& Planned, const FVector& Actual);
+    void SetDashSteeringTimer(FTimerHandle Timer);
 
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI", meta=(ToolTip="AIの強さ区分です。攻撃時の魚種変更確率の選択に使います。"))
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI", meta=(ToolTip="AIの強さ区分です。新フローでは戦略の評価重み、旧フローでは攻撃時の魚種変更確率に使用します。"))
     EEnemyAILevel AILevel = EEnemyAILevel::Weak;
+
+    UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category="AI|Strategy", meta=(ToolTip="初期登録済みのNPCから指定の割合に最も近い人数をランダム選出してStrongにします。試合開始時に全員をまとめて渡します。"))
+    static int32 AssignMatchAILevels(const TArray<UEnemyAIBrainComponent*>& NPCBrains, float StrongFraction = 0.30f, bool bDebugAssignments = false);
+
+    UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category="AI|Strategy", meta=(ToolTip="新しい購入フローが接続されたNPCへ魚種一覧と換金率を設定します。有効な一覧が揃った時点で戦略判断を開始します。"))
+    bool ConfigureNPCStrategy(const TArray<FNPCStrategyFish>& FishCatalog, FName SmallFishId, FName CurrentFishId, float PayPerPlankton);
+
+    UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category="AI|Strategy", meta=(ToolTip="魚種変更に成功した後、現在魚種のDataTable行名を更新します。"))
+    bool SetNPCStrategyCurrentFish(FName FishId);
+
+    UFUNCTION(BlueprintPure, Category="AI|Strategy", meta=(ToolTip="このNPCで新ゲームフロー用の戦略判断が有効かを返します。"))
+    bool IsNPCStrategyEnabled() const { return bNPCStrategyEnabled; }
+
+    UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category="AI|Strategy", meta=(ToolTip="報酬確定後の購入受付を開きます。受付IDは釣り上げごとに1から増やし、2回目の受付を防ぎます。"))
+    bool BeginNPCStrategyPurchase(int32 PurchaseId);
+
+    UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category="AI|Strategy", meta=(ToolTip="実残高と最新の価格で購入候補を再評価し、同じ受付IDでは一度だけ結果を返します。期限後は小魚・0 Payを返します。"))
+    bool ResolveNPCStrategyPurchase(int32 PurchaseId, int32 CurrentPay, const TArray<FNPCStrategyFish>& CurrentCatalog, FName& FishId, int32& Price, float& FullHP);
+
+    UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category="AI|Strategy", meta=(ToolTip="現在の受付を終了します。結果遷移や購入処理の中断時にも使用できます。"))
+    void EndNPCStrategyPurchase(int32 PurchaseId);
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Strategy", meta=(ToolTip="戦略評価をログに記録します。BPのbDebugFishPurchaseから設定できます。既定は無効です。"))
+    bool bDebugNPCStrategy = false;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Strategy", meta=(ClampMin="0.25", ToolTip="戦略を再評価する間隔（秒）。短いと反応が早まります。NPCごとに発火時刻をずらします。"))
+    float StrategyDecisionInterval = 1.0f;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Strategy", meta=(ClampMin="1", ToolTip="経過時間による戦略進行度が最大になるまでの秒数。ゲームの終了時刻には影響しません。"))
+    float StrategyTimeHorizon = 180.0f;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Strategy", meta=(ClampMin="0", ToolTip="残り人数による進行度の下限が有効になる開始後の猶予（秒）。少人数の開始直後を終盤として扱わないために使います。"))
+    float StrategyStageGrace = 25.0f;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Strategy", meta=(ClampMin="0", ToolTip="モードを切り替えるために必要な評価値の差。大きいほど今の行動を維持します。"))
+    float StrategySwitchMargin = 0.12f;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Strategy", meta=(ClampMin="0", ToolTip="戦略で切り替えたモードを維持する最短時間（秒）。行動不能・強制戦闘などの既存制約が優先されます。"))
+    float StrategyModeHoldSeconds = 2.0f;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Strategy", meta=(ToolTip="序盤の魚種評価重みです。X=耐久、Y=実効攻撃、Z=機動、W=固有能力。別途、序盤は資金形成能力も評価します。"))
+    FVector4 StrategyEarlyFishWeights = FVector4(0.18, 0.23, 0.35, 0.10);
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Strategy", meta=(ToolTip="終盤の魚種評価重みです。X=耐久、Y=実効攻撃、Z=機動、W=固有能力。"))
+    FVector4 StrategyLateFishWeights = FVector4(0.34, 0.37, 0.18, 0.10);
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Strategy", meta=(ClampMin="0", ToolTip="Strongが序盤に残高と将来の上位魚種の購入可能性を評価する強さ。大きいほど資金を残しやすくなります。"))
+    float StrategyStrongSavingWeight = 0.32f;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Strategy", meta=(ClampMin="0", ToolTip="Weakが序盤に残高を評価する強さ。大きいほど当面の戦力向上より残高を優先します。"))
+    float StrategyWeakSavingWeight = 0.09f;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Strategy|Progress", meta=(ClampMin="0", ToolTip="経路の目的地付近で新規ダッシュを抑制する基本距離（cm）。魚体とダッシュ速度でも補正します。"))
+    float RouteDashApproachDistance = 550.0f;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Strategy|Progress", meta=(ClampMin="0.5", ToolTip="前進量と往復を評価する観測時間（秒）。短いほど早く反応します。"))
+    float RouteProgressWindow = 4.0f;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Strategy|Progress", meta=(ClampMin="1", ToolTip="観測時間内に必要な目的地への接近距離（cm）。往復判定に使います。"))
+    float RouteProgressDistance = 100.0f;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Strategy|Progress", meta=(ClampMin="1", ToolTip="往復とみなす最低の移動方向反転回数です。"))
+    int32 RouteProgressReversals = 2;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Strategy|Progress", meta=(ClampMin="0", ToolTip="往復を検知した後、新規ダッシュを抑制する時間（秒）。通常遊泳で接近します。"))
+    float RouteSwimRecoverySeconds = 1.75f;
 
 
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="AI|Cell", meta=(ToolTip="AIの距離換算に使う1セルの長さ（cm）。大きいほど同じセル数でも実距離が広がります。"))
@@ -1368,6 +1479,63 @@ private:
         const TCHAR** OutFailure = nullptr, bool bRequireSwimExits = true) const;
     bool IsForcedRecoveryRouteClear(const FVector& Location) const;
     bool CanRunMovementRecovery() const;
+    UPROPERTY(EditAnywhere, Category="AI|Dash Planning", meta=(ClampMin="0.08", ToolTip="ダッシュ経路の再評価間隔（秒）。小さいほど反応が速くなります。"))
+    float DashPlanInterval = 0.25f;
+
+    UPROPERTY(EditAnywhere, Category="AI|Dash Planning", meta=(ClampMin="0.5", ClampMax="5", ToolTip="将来の軌道を予測する時間（秒）。長いほど遠距離を評価します。"))
+    float DashPlanHorizon = 3.0f;
+
+    UPROPERTY(EditAnywhere, Category="AI|Dash Planning", meta=(ClampMin="0", ToolTip="ダッシュが目的に沿うと判定する最小進展量（cm）。"))
+    float DashPlanMinProgress = 30.0f;
+
+    UPROPERTY(EditAnywhere, Category="AI|Dash Planning", meta=(ToolTip="サーバー側で選んだダッシュ方向を表示します。"))
+    bool bDebugDashPlan = false;
+
+    EEnemyAIMode PlanMode = EEnemyAIMode::Wander;
+    TWeakObjectPtr<AActor> PlanSubject;
+    FVector PlanDirection = FVector::ZeroVector;
+    FVector LastPlanVelocity = FVector::ZeroVector;
+    double LastPlanObservation = 0.0;
+    double NextDashPlan = 0.0;
+    double PlanSweepDistance = 0.0;
+    FVector PlanGoal = FVector::ZeroVector;
+    FVector PendingDashHeading = FVector::ZeroVector;
+    double PlanHoldUntil = 0.0;
+    double NextDashDecisionLog = 0.0;
+    int32 DashReleaseCount = 0;
+    TMap<EEnemyAIMode, int32> DashReleasesByMode;
+    FTimerHandle MovingChargeTimer;
+    double PreparedChargeSpeed = 0.0;
+    TOptional<float> SpeedBeforeMovingCharge;
+    FVector PredictedIntercept = FVector::ZeroVector;
+    TOptional<FVector> ReleaseIntercept;
+    TWeakObjectPtr<AActor> DebugReleaseTarget;
+    FVector ClosestActualPosition = FVector::ZeroVector;
+    double ClosestActualDistance = TNumericLimits<double>::Max();
+
+    double GetChargeSwimSpeed(double SwimSpeed) const;
+    void TickMovingCharge(float DeltaTime);
+    void SampleDashOutcome();
+    void TickDashSteering(float DeltaTime, bool bTuna);
+    FTimerHandle DashSteeringTimer;
+    FVector DashSteeringHeading = FVector::ZeroVector;
+    FVector DashSteeringDestination = FVector::ZeroVector;
+    FVector LastDashTracePosition = FVector::ZeroVector;
+    FVector LastDashTargetVelocity = FVector::ZeroVector;
+    TWeakObjectPtr<AActor> DashSteeringTarget;
+    double NextDashSteeringPlanAt = 0.0;
+    double DashSteeringStartedAt = 0.0;
+    double LastDashTargetSampleAt = 0.0;
+    TWeakObjectPtr<UActorComponent> BattleSurvivors;
+    TWeakObjectPtr<APawn> FinalDuelOpponent;
+    bool bPlanningFinalDuel = false;
+    double NextDuelCheck = 0.0;
+    double LastPursuitProgressAt = 0.0;
+    double BestPursuitDistance = 0.0;
+
+    void RefreshFinalDuel();
+    bool TryPlannedDash(const FVector& Goal, AActor* Subject, bool bPursuit, bool bEscape);
+
     bool SweepSwimDirection(const FVector& Direction, float Distance, FHitResult& Hit) const;
     FVector ChooseSwimDirection(const FVector& Preferred, float Distance);
     void UpdateObstacleAvoidance(const FVector& Preferred, float Distance);
@@ -1390,6 +1558,46 @@ private:
     // =========================================================
 
     bool ShouldForceGoToHook() const;
+    void TickNPCStrategy();
+    float GetStrategyStage(int32& LivingCount);
+    float ScoreStrategyFish(const FNPCStrategyFish& Fish, const TArray<FNPCStrategyFish>& Catalog, float Stage) const;
+    FNPCStrategyFish ChooseStrategyFish(const TArray<FNPCStrategyFish>& Catalog, int32 Budget, float Stage, FString* DebugScores) const;
+    void TickRouteProgress();
+    bool IsRouteDashSuppressed(const FVector& Goal) const;
+    bool HasPassedRoutePoint(const FVector& Goal, float Radius) const;
+
+    TArray<FNPCStrategyFish> StrategyCatalog;
+    FName StrategySmallFishId;
+    FName StrategyCurrentFishId;
+    float StrategyPayPerPlankton = 0.0f;
+    bool bNPCStrategyEnabled = false;
+    bool bMatchAILevelAssigned = false;
+    double NextStrategyEvaluation = 0.0;
+    double StrategyModeHoldUntil = 0.0;
+    double StrategyFirstInGameTime = -1.0;
+    int32 StrategyStartingCount = 0;
+    int32 StrategyPurchaseId = 0;
+    double StrategyPurchaseDeadline = 0.0;
+    bool bStrategyPurchasePending = false;
+    FString LastStrategyDecision;
+    FVector RoutePreviousPosition = FVector::ZeroVector;
+    FVector RouteCurrentPosition = FVector::ZeroVector;
+    FVector RouteSamplePosition = FVector::ZeroVector;
+    FVector RoutePreviousDirection = FVector::ZeroVector;
+    FVector RouteProgressGoal = FVector::ZeroVector;
+    EEnemyAIMode RouteProgressMode = EEnemyAIMode::Wander;
+    bool bRouteHasSegment = false;
+    bool bSpawnObjectivePassed = false;
+    bool bRouteSampleValid = false;
+    double RouteSampleTime = 0.0;
+    double RouteProgressSince = 0.0;
+    double RouteDashSuppressedUntil = 0.0;
+    double StrategyHookRetryAfter = 0.0;
+    float RouteStartDistance = 0.0f;
+    float RouteBestDistance = 0.0f;
+    float RouteTravel = 0.0f;
+    int32 RouteReversals = 0;
+    int32 RouteStallCount = 0;
 
 
     bool IsHookTargetValid() const;
