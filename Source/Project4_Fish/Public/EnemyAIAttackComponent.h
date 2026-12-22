@@ -86,6 +86,7 @@ public:
      */
     UFUNCTION(BlueprintCallable, Category="AI|Attack")
     bool StartDashAttack(AActor* TargetActor);
+    bool StartContinuousTunaDash();
 
 
     /**

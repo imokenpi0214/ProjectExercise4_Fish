@@ -8,6 +8,7 @@
 #include "GameFramework/Character.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "TimerManager.h"
+#include "UObject/UnrealType.h"
 
 namespace
 {
@@ -46,6 +47,45 @@ void UEnemyAIAttackComponent::BeginPlay()
 // 公開関数
 // =========================================================
 
+bool UEnemyAIAttackComponent::StartContinuousTunaDash()
+{
+    AActor* Owner = GetOwner();
+    auto* Brain = Owner ? Owner->FindComponentByClass<UEnemyAIBrainComponent>() : nullptr;
+    if (!Owner || !Owner->HasAuthority() || !Brain || !GetWorld() || !Owner->Implements<UAITunaDashInterface>() ||
+        !IAITunaDashInterface::Execute_IsAITuna(Owner) || Brain->IsBattleActionBlocked() || IsWallStunned() ||
+        Brain->IsDashBlockedForRecovery() || bIsAttacking || bIsTunaDashActive)
+    {
+        return false;
+    }
+
+    OwnerCharacter = Cast<ACharacter>(Owner);
+    if (!IsDashMovementEnabled(OwnerCharacter))
+    {
+        return false;
+    }
+    const auto ReadFlag = [Owner](FName Name)
+    {
+        const FBoolProperty* Flag = FindFProperty<FBoolProperty>(Owner->GetClass(), Name);
+        return Flag && Flag->GetPropertyValue_InContainer(Owner);
+    };
+    const bool bAlreadyRunning = ReadFlag(TEXT("bTunaDashing")) && ReadFlag(TEXT("Dash_Now"));
+    if (!bAlreadyRunning && !IAITunaDashInterface::Execute_CanStartAITunaDash(Owner))
+    {
+        return false;
+    }
+
+    Brain->CaptureNPCDashPurpose();
+    bIsTunaDashActive = true;
+    if (!bAlreadyRunning && (!IAITunaDashInterface::Execute_TryStartAITunaDash(Owner) || !bIsTunaDashActive))
+    {
+        NotifyTunaDashEnded();
+        return false;
+    }
+    const FVector Forward = Owner->GetActorForwardVector().GetSafeNormal2D();
+    Brain->RecordDashRelease(Forward, Forward);
+    return true;
+}
+
 bool UEnemyAIAttackComponent::StartDashAttack(
     AActor* TargetActor
 )
@@ -59,6 +99,10 @@ bool UEnemyAIAttackComponent::StartDashAttack(
 
 
     auto* Brain = OwnerActor->FindComponentByClass<UEnemyAIBrainComponent>();
+    if (Brain && OwnerActor->Implements<UAITunaDashInterface>() && IAITunaDashInterface::Execute_IsAITuna(OwnerActor))
+    {
+        return StartContinuousTunaDash();
+    }
     const auto Reject = [Brain](const TCHAR* Reason)
     {
         if (Brain)
@@ -113,10 +157,9 @@ bool UEnemyAIAttackComponent::StartDashAttack(
         return Reject(TEXT("charge rejected: already active, wall stun, world or charge duration"));
     }
 
-    if (Brain && (Brain->CurrentMode == EEnemyAIMode::Devour ||
-        Brain->IsBattleActionBlocked() || Brain->IsDashBlockedForRecovery()))
+    if (Brain && (Brain->IsBattleActionBlocked() || Brain->IsDashBlockedForRecovery()))
     {
-        return Reject(TEXT("charge rejected: Devour, battle lifecycle or recovery"));
+        return Reject(TEXT("charge rejected: battle lifecycle or recovery"));
     }
 
     const bool bTuna = OwnerActor->Implements<UAITunaDashInterface>()
@@ -276,6 +319,7 @@ void UEnemyAIAttackComponent::ClearDashAttackState()
     {
         if (auto* Brain = Owner->FindComponentByClass<UEnemyAIBrainComponent>())
         {
+            Brain->EndBoredomAttackWindow(false);
             Brain->ConsumePlannedDashHeading();
         }
     }
@@ -371,6 +415,10 @@ void UEnemyAIAttackComponent::ReleaseTunaDash()
     auto* Brain = Owner->FindComponentByClass<UEnemyAIBrainComponent>();
     const FVector Planned = Brain ? Brain->ConsumePlannedDashHeading() : FVector::ZeroVector;
     ClearDashAttackState();
+    if (Brain)
+    {
+        Brain->CaptureNPCDashPurpose();
+    }
     bIsTunaDashActive = true;
     const bool bStarted = IAITunaDashInterface::Execute_TryStartAITunaDash(Owner);
     if (bIsTunaDashActive && (!bStarted || IsWallStunned()))
@@ -557,6 +605,10 @@ void UEnemyAIAttackComponent::ReleaseDashAttack()
     CurrentDashSpeed =
         MaxDashSpeed;
 
+    if (Brain)
+    {
+        Brain->CaptureNPCDashPurpose();
+    }
 
     CalculateCurrentDamageAmount();
 
@@ -622,6 +674,13 @@ void UEnemyAIAttackComponent::ReleaseDashAttack()
 void UEnemyAIAttackComponent::FinishDashAttack()
 {
     const bool bWasNormalDash = bIsDashing && !bIsTunaDashActive;
+    if (bWasNormalDash && OwnerCharacter)
+    {
+        if (auto* Brain = OwnerCharacter->FindComponentByClass<UEnemyAIBrainComponent>())
+        {
+            Brain->EndBoredomAttackWindow(!IsWallStunned());
+        }
+    }
     SetAttackCollisionEnabled(false);
 
     bIsAttacking = false;
@@ -639,17 +698,20 @@ void UEnemyAIAttackComponent::FinishDashAttack()
         UCharacterMovementComponent* MoveComp =
             OwnerCharacter->GetCharacterMovement();
 
-        if (MoveComp && bStopVelocityOnFinish)
+        auto* Brain = OwnerCharacter->FindComponentByClass<UEnemyAIBrainComponent>();
+        const bool bKeepSwimVelocity = Brain && bWasNormalDash && !IsWallStunned() && !Brain->IsBattleActionBlocked();
+        if (MoveComp && bStopVelocityOnFinish && !bKeepSwimVelocity)
         {
             MoveComp->Velocity = FVector::ZeroVector;
         }
 
         if (bStopAIMovementOnFinish)
         {
-            AAIController* AIController =
-                Cast<AAIController>(OwnerCharacter->GetController());
-
-            if (AIController)
+            if (bKeepSwimVelocity)
+            {
+                Brain->StopSwimPathKeepingVelocity();
+            }
+            else if (auto* AIController = Cast<AAIController>(OwnerCharacter->GetController()))
             {
                 AIController->StopMovement();
             }
@@ -784,7 +846,8 @@ FVector UEnemyAIAttackComponent::GetDashDirection() const
      * false：
      * ターゲット方向へ突進する。
      */
-    if (bUseCurrentForwardForDash)
+    const auto* Brain = OwnerCharacter->FindComponentByClass<UEnemyAIBrainComponent>();
+    if (bUseCurrentForwardForDash || (Brain && Brain->IsNPCVisionImpaired()))
     {
         FVector ForwardDirection =
             OwnerCharacter->GetActorForwardVector();
