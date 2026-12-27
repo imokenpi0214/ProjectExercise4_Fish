@@ -1,3 +1,4 @@
+#include "FishStartSlots.h"
 #include "EnemyAIBrainComponent.h"
 
 #include "AIController.h"
@@ -56,6 +57,10 @@ void UEnemyAIBrainComponent::BeginPlay()
     Super::BeginPlay();
 
     OwnerPawn = Cast<APawn>(GetOwner());
+    if (OwnerPawn && OwnerPawn->HasAuthority())
+    {
+        GetWorld()->GetSubsystem<UFishStartSlots>()->AssignStart(*OwnerPawn);
+    }
 
     if (OwnerPawn)
     {
