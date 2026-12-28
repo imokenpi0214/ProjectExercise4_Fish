@@ -26,3 +26,28 @@ void UFishStartSlots::AssignStart(APawn& Fish)
         return;
     }
 }
+
+bool UFishStartSlots::ReturnFishToStart(APawn* Fish, AActor* Start)
+{
+    if (!IsValid(Fish) || !Fish->HasAuthority() || !IsValid(Start))
+    {
+        return false;
+    }
+
+    const FRotator Facing = Start->GetActorRotation();
+    if (!Fish->SetActorLocationAndRotation(Start->GetActorLocation(), Facing, false, nullptr, ETeleportType::TeleportPhysics))
+    {
+        return false;
+    }
+
+    if (AController* Controller = Fish->GetController())
+    {
+        Controller->SetControlRotation(Facing);
+        if (Controller->IsPlayerController() && !Controller->IsLocalController())
+        {
+            Controller->ClientSetRotation(Facing);
+        }
+    }
+    Fish->ForceNetUpdate();
+    return true;
+}

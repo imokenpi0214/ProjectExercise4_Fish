@@ -14,7 +14,11 @@ class PROJECT4_FISH_API UFishStartSlots : public UWorldSubsystem
     GENERATED_BODY()
 public:
     void AssignStart(APawn& Fish);
+    UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category="Fish|Spawn", meta=(DefaultToSelf="Fish"))
+    static bool ReturnFishToStart(APawn* Fish, AActor* Start);
+
 private:
     bool bCollected = false;
     TArray<TWeakObjectPtr<ATargetPoint>> Available;
 };
+
