@@ -31,6 +31,29 @@ class PROJECT4_FISH_API UCameraStateComponent : public UActorComponent
 
 public:
     UCameraStateComponent();
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Camera|Motion", meta=(ClampMin="0"))
+    float TurnBank = 5.0f;
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Camera|Motion", meta=(ClampMin="0"))
+    float AccelerationBank = 3.0f;
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Camera|Motion", meta=(ClampMin="0"))
+    float ChargeMultiplier = 1.65f;
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Camera|Motion", meta=(ClampMin="0"))
+    float DashLag = 55.0f;
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Camera|Motion", meta=(ClampMin="0"))
+    float ChargeDrop = 22.0f;
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Camera|Motion", meta=(ClampMin="0"))
+    float ChargeLevel = 0.65f;
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Camera|Motion", meta=(ClampMin="0"))
+    float Response = 7.0f;
+private:
+    FVector PreviousVelocity = FVector::ZeroVector;
+    float PreviousYaw = 0;
+    float BankAngle = 0;
+    float DashWeight = 0;
+    float ChargeWeight = 0;
+    bool bTrackingMotion = false;
+    void UpdateMotionCamera(float Dt);
+public:
 
 protected:
     virtual void BeginPlay() override;

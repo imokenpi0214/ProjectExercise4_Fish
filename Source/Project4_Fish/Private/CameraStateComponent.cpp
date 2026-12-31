@@ -160,6 +160,7 @@ void UCameraStateComponent::TickComponent(
 )
 {
     Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
+    UpdateMotionCamera(DeltaTime);
 
     if (HookModifier && !CanShowHookedCamera())
     {
@@ -284,4 +285,44 @@ float UCameraStateComponent::SmoothDampFloat(
     }
 
     return Output;
+}
+
+#include "GameFramework/Pawn.h"
+#include "GameFramework/PlayerController.h"
+
+void UCameraStateComponent::UpdateMotionCamera(float Dt)
+{
+    APawn* Fish = Cast<APawn>(GetOwner());
+    if (!CameraComponent || !Fish || Dt <= SMALL_NUMBER) return;
+    APlayerController* PC = Cast<APlayerController>(Fish->GetController());
+    if (!PC || !PC->IsLocalController() || PC->GetViewTarget() != Fish || HookModifier)
+    {
+        if (bTrackingMotion) CameraComponent->ClearAdditiveOffset();
+        bTrackingMotion = false;
+        BankAngle = DashWeight = ChargeWeight = 0;
+        return;
+    }
+
+    const FVector Velocity = Fish->GetVelocity();
+    const float Yaw = Fish->GetActorRotation().Yaw;
+    const float Turn = bTrackingMotion ? FMath::FindDeltaAngleDegrees(PreviousYaw, Yaw) / Dt : 0;
+    const FVector Acceleration = bTrackingMotion ? (Velocity - PreviousVelocity) / Dt : FVector::ZeroVector;
+    PreviousVelocity = Velocity;
+    PreviousYaw = Yaw;
+    bTrackingMotion = true;
+
+    const float Alpha = 1.f - FMath::Exp(-Response * Dt);
+    const float Charge = Charge_Now && !Dash_Now ? ChargeFOVProgress.Get(1.f) : 0.f;
+    ChargeWeight = FMath::Lerp(ChargeWeight, Charge, Alpha);
+    DashWeight = FMath::Lerp(DashWeight, Dash_Now ? 1.f : 0.f, Alpha);
+    const FRotator View = CameraComponent->GetComponentRotation();
+    const double Side = FVector::DotProduct(Acceleration, FRotator(0,Yaw,0).RotateVector(FVector::RightVector));
+    const float Lean = TurnBank * FMath::Clamp(Turn / 160.f,-1.f,1.f)
+        + AccelerationBank * FMath::Clamp(float(Side / 3500.),-1.f,1.f);
+    BankAngle = FMath::Lerp(BankAngle, Lean * FMath::Lerp(1.f, ChargeMultiplier, ChargeWeight), Alpha);
+
+    const FVector Offset = -Velocity.GetSafeNormal() * DashLag * DashWeight - FVector::UpVector * ChargeDrop * ChargeWeight;
+    const float PitchCorrection = -View.Pitch * ChargeLevel * ChargeWeight;
+    CameraComponent->ClearAdditiveOffset();
+    CameraComponent->AddAdditiveOffset(FTransform(FRotator(PitchCorrection,0,BankAngle),View.UnrotateVector(Offset)),0.f);
 }
