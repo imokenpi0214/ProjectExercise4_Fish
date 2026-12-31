@@ -1,4 +1,6 @@
 #include "CameraStateComponent.h"
+#include "CombatImpactComponent.h"
+#include "CombatHitStopSubsystem.h"
 #include "Camera/CameraComponent.h"
 #include "Camera/PlayerCameraManager.h"
 #include "Engine/World.h"
@@ -295,10 +297,27 @@ void UCameraStateComponent::UpdateMotionCamera(float Dt)
     APawn* Fish = Cast<APawn>(GetOwner());
     if (!CameraComponent || !Fish || Dt <= SMALL_NUMBER) return;
     APlayerController* PC = Cast<APlayerController>(Fish->GetController());
-    if (!PC || !PC->IsLocalController() || PC->GetViewTarget() != Fish || HookModifier)
+    const bool bLocal = PC && PC->IsLocalController() && !HookModifier;
+    const bool bViewingFish = bLocal && PC->GetViewTarget() == Fish;
+    if (bLocal && bTrackingMotion)
+    {
+        // The impact camera samples the pawn camera while it owns the view.
+        // Preserve its additive pose and discard motion accumulated during the stop.
+        const auto* Impact = bViewingFish ? nullptr : PC->FindComponentByClass<UCombatImpactComponent>();
+        if ((Impact && Impact->IsShowingImpactFor(Fish))
+            || (bViewingFish && UCombatHitStopSubsystem::IsActorInHitStop(Fish)))
+        {
+            PreviousYaw = Fish->GetActorRotation().Yaw;
+            PreviousVelocity = Fish->GetVelocity();
+            return;
+        }
+    }
+    if (!bViewingFish)
     {
         if (bTrackingMotion) CameraComponent->ClearAdditiveOffset();
         bTrackingMotion = false;
+        SustainedTurnSeconds = 0;
+        SustainedTurnDirection = 0;
         BankAngle = DashWeight = ChargeWeight = 0;
         return;
     }
@@ -317,7 +336,22 @@ void UCameraStateComponent::UpdateMotionCamera(float Dt)
     DashWeight = FMath::Lerp(DashWeight, Dash_Now ? 1.f : 0.f, Alpha);
     const FRotator View = CameraComponent->GetComponentRotation();
     const double Side = FVector::DotProduct(Acceleration, FRotator(0,Yaw,0).RotateVector(FVector::RightVector));
-    const float Lean = TurnBank * FMath::Clamp(Turn / 160.f,-1.f,1.f)
+    // Ignore yaw jitter and restart the ease when the turn reverses.
+    const int32 Direction = FMath::Abs(Turn) > 8.f ? (Turn > 0.f ? 1 : -1) : 0;
+    if (Direction != SustainedTurnDirection || Direction == 0)
+    {
+        SustainedTurnSeconds = 0.f;
+        SustainedTurnDirection = Direction;
+    }
+    if (Direction != 0)
+    {
+        SustainedTurnSeconds += Dt;
+    }
+
+    const float Progress = FMath::Clamp((SustainedTurnSeconds - SustainedTurnDelay)
+        / FMath::Max(0.01f, SustainedTurnRiseSeconds), 0.f, 1.f);
+    const float ExtraBank = SustainedTurnExtraDegrees * Progress * (2.f - Progress);
+    const float Lean = (TurnBank + ExtraBank) * FMath::Clamp(Turn / 160.f,-1.f,1.f)
         + AccelerationBank * FMath::Clamp(float(Side / 3500.),-1.f,1.f);
     BankAngle = FMath::Lerp(BankAngle, Lean * FMath::Lerp(1.f, ChargeMultiplier, ChargeWeight), Alpha);
 

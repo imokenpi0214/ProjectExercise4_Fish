@@ -27,6 +27,8 @@ public:
     UFUNCTION(BlueprintPure, Category="Combat Impact")
     static double GetKnockoutCameraRemaining(APlayerController* Controller);
 
+    bool IsShowingImpactFor(const AActor* Target) const;
+
     virtual void TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* TickFunction) override;
     virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 

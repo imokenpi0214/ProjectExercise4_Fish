@@ -131,6 +131,12 @@ void UCombatImpactComponent::ClientPresentCombatImpact_Implementation(APawn* Vic
     StartCamera(*Controller, Attacker, Victim, Duration, bSideView);
 }
 
+bool UCombatImpactComponent::IsShowingImpactFor(const AActor* Target) const
+{
+    const APlayerController* PC = Cast<APlayerController>(GetOwner());
+    return PC && ImpactCamera && PC->GetViewTarget() == ImpactCamera && PreviousTarget.Get() == Target;
+}
+
 double UCombatImpactComponent::GetKnockoutCameraRemaining(APlayerController* Controller)
 {
     const auto* Impact = Controller ? Controller->FindComponentByClass<UCombatImpactComponent>() : nullptr;

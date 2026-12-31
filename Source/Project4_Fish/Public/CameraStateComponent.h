@@ -33,6 +33,15 @@ public:
     UCameraStateComponent();
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Camera|Motion", meta=(ClampMin="0"))
     float TurnBank = 5.0f;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Camera|Motion", meta=(ClampMin="0"))
+    float SustainedTurnExtraDegrees = 9.0f;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Camera|Motion", meta=(ClampMin="0"))
+    float SustainedTurnDelay = 0.35f;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Camera|Motion", meta=(ClampMin="0"))
+    float SustainedTurnRiseSeconds = 1.5f;
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Camera|Motion", meta=(ClampMin="0"))
     float AccelerationBank = 3.0f;
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Camera|Motion", meta=(ClampMin="0"))
@@ -48,6 +57,8 @@ public:
 private:
     FVector PreviousVelocity = FVector::ZeroVector;
     float PreviousYaw = 0;
+    float SustainedTurnSeconds = 0;
+    int32 SustainedTurnDirection = 0;
     float BankAngle = 0;
     float DashWeight = 0;
     float ChargeWeight = 0;
